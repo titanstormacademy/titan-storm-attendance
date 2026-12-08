@@ -10,15 +10,21 @@ import { publicImageUrl } from '../lib/supabase'
 import { EmptyState, PageHeader, PageLoader, PersonAvatar, PhotoLightbox } from '../components/ui'
 import { useNavigationGuard } from '../contexts/useNavigationGuard'
 import type { AcademyClass, Attendance, BootstrapData, Session, Student } from '../types/models'
+import { StudentsPage } from './StudentsPage'
 
 const studentLevels = ['Beginner', 'Intermediate', 'Advanced'] as const
 
-export function AttendancePage({ data, isAdmin, onRegisterStudent }: { branchId: number; data: BootstrapData; isAdmin: boolean; onRegisterStudent: () => void }) {
+export function AttendancePage({ branchId, data, isAdmin, onRegisterStudent, onChanged }: { branchId: number; data: BootstrapData; isAdmin: boolean; onRegisterStudent: () => void; onChanged: () => Promise<unknown> }) {
   const initialRoute = attendanceRoute()
   const [screen, setScreen] = useState<'hub' | 'detail'>(initialRoute.classId ? 'detail' : 'hub')
   const [mode, setMode] = useState<'today' | 'history'>(isAdmin ? initialRoute.mode : 'today')
   const [selectedClassId, setSelectedClassId] = useState<number | null>(initialRoute.classId)
   const [sessions, setSessions] = useState<Session[]>([])
+  const [historyMonth, setHistoryMonth] = useState(() => dayjs().format('YYYY-MM'))
+  const monthSessions = sessions.filter((item) => item.session_date.startsWith(historyMonth)).sort((a, b) => b.session_date.localeCompare(a.session_date))
+  const historyMonths = [...new Set([dayjs().format('YYYY-MM'), ...sessions.map((item) => item.session_date.slice(0, 7))])]
+    .sort((a, b) => b.localeCompare(a))
+    .map((value) => ({ value, label: dayjs(`${value}-01`).format('MMMM YYYY') }))
   const [session, setSession] = useState<Session | null>(null)
   const [records, setRecords] = useState<Attendance[]>([])
   const [remarkDrafts, setRemarkDrafts] = useState<Record<number, string>>({})
@@ -38,9 +44,20 @@ export function AttendancePage({ data, isAdmin, onRegisterStudent }: { branchId:
   const [walkinSearch, setWalkinSearch] = useState('')
   const [walkinLevel, setWalkinLevel] = useState<string>('All')
   const [photoView, setPhotoView] = useState<{ src: string | null; name: string } | null>(null)
+  const [detailStudent, setDetailStudent] = useState<Student | null>(null)
+  const [detailRequest, setDetailRequest] = useState(0)
   const mutationPending = bulkPending || walkinPending || pendingStudents.size > 0
   const remarksDirty = Object.entries(remarkDrafts).some(([studentId, value]) => value !== (records.find((record) => record.student_id === Number(studentId))?.remarks || ''))
   const { confirmDiscard } = useNavigationGuard('attendance-writes', { dirty: remarksDirty, pending: mutationPending })
+
+  function openStudentDetails(student: Student) {
+    if (isAdmin) {
+      setDetailStudent(student)
+      setDetailRequest((current) => current + 1)
+    } else {
+      setPhotoView({ src: publicImageUrl('student-photos', student.photo_path), name: student.name })
+    }
+  }
 
   const todayName = dayjs().format('dddd')
   const todayClasses = data.classes.filter((item) => item.day_of_week === todayName)
@@ -125,9 +142,11 @@ export function AttendancePage({ data, isAdmin, onRegisterStudent }: { branchId:
     setLoading(true)
     setLoadError('')
     setRecords([])
+    const currentMonth = dayjs().format('YYYY-MM')
+    setHistoryMonth(currentMonth)
     const request = mode === 'today'
       ? ensureTodaySession(academyClass).then((selected) => ({ list: [selected], selected }))
-      : getClassSessions(academyClass.id).then((list) => ({ list, selected: nearestSession(list) }))
+      : getClassSessions(academyClass.id).then((list) => ({ list, selected: nearestSession(list.filter((item) => item.session_date.startsWith(currentMonth))) }))
     request.then(async ({ list, selected }) => {
       if (!active || requestId !== sessionRequest.current) return
       setSessions(list)
@@ -172,15 +191,16 @@ export function AttendancePage({ data, isAdmin, onRegisterStudent }: { branchId:
     }
   }
 
-  async function selectSession(next: Session) {
+  async function selectSession(next: Session | null, month?: string) {
     if (!confirmDiscard({ dirty: remarksDirty, pending: mutationPending })) return
+    if (month) setHistoryMonth(month)
     const requestId = ++sessionRequest.current
     setSession(next)
     setRecords([])
     setLoadError('')
     setLoading(true)
     try {
-      const nextRecords = await getAttendance(next.id)
+      const nextRecords = next ? await getAttendance(next.id) : []
       if (requestId === sessionRequest.current) setRecords(nextRecords)
     } catch (error) {
       if (requestId === sessionRequest.current) setLoadError(errorMessage(error))
@@ -308,7 +328,12 @@ export function AttendancePage({ data, isAdmin, onRegisterStudent }: { branchId:
         <Box><Title order={2}>{academyClass?.label || 'Attendance'}</Title><Text c="dimmed" size="sm">{mode === 'history' ? 'Past Records' : session ? dayjs(session.session_date).format('dddd, D MMMM YYYY') : 'Today'}</Text></Box>
       </Box>
 
-      {mode === 'history' && sessions.length > 0 && <Box className="attendance-date-pills">{[...sessions].sort((a, b) => a.session_date.localeCompare(b.session_date)).map((item) => <button type="button" key={item.id} className={session?.id === item.id ? 'active' : ''} aria-pressed={session?.id === item.id} disabled={mutationPending} onClick={() => selectSession(item)}>{dayjs(item.session_date).format('D MMM YYYY')}</button>)}</Box>}
+      {mode === 'history' && <Box mb="md">
+        <Select label="Month" value={historyMonth} data={historyMonths} allowDeselect={false} searchable disabled={mutationPending || loading} maw={280} mb="sm" onChange={(value) => {
+          if (value) void selectSession(nearestSession(sessions.filter((item) => item.session_date.startsWith(value))), value)
+        }} />
+        {monthSessions.length > 0 && <Box className="attendance-date-pills">{monthSessions.map((item) => <button type="button" key={item.id} className={session?.id === item.id ? 'active' : ''} aria-pressed={session?.id === item.id} disabled={mutationPending} onClick={() => selectSession(item)}>{dayjs(item.session_date).format('D MMM YYYY')}</button>)}</Box>}
+      </Box>}
 
       {loading ? <PageLoader label="Loading attendance…" /> : loadError ? <Alert color="red" title="Could not load attendance">{loadError}<Button mt="md" size="xs" onClick={() => setReloadRequest((current) => current + 1)}>Retry</Button></Alert> : session ? <Stack gap="md">
         <SimpleGrid cols={2} spacing="sm" className="attendance-summary-grid">
@@ -320,20 +345,21 @@ export function AttendancePage({ data, isAdmin, onRegisterStudent }: { branchId:
 
         <Box>
           <Text className="attendance-section-label">Enrolled students</Text>
-          {groupedStudents.length ? groupedStudents.map(([group, students]) => <Box key={group} mb="lg"><Group gap="xs" mb="xs"><Text className="attendance-level-label">{group}</Text><Badge size="sm" color="gray" variant="light">{students.length}</Badge></Group><Stack gap="xs">{students.map((student) => <AttendanceStudentCard key={`${session.id}-${student.id}`} student={student} present={records.find((record) => record.student_id === student.id)?.status === 'Present'} remarks={remarkDrafts[student.id] ?? records.find((record) => record.student_id === student.id)?.remarks ?? ''} isTrial={false} onToggle={() => toggle(student)} onRemarkChange={(value) => setRemarkDrafts((current) => ({ ...current, [student.id]: value }))} onRemark={(value) => updateRemark(student, value)} onPhoto={() => setPhotoView({ src: publicImageUrl('student-photos', student.photo_path), name: student.name })} disabled={bulkPending || pendingStudents.has(student.id)} />)}</Stack></Box>) : <Text c="dimmed" py="md">No students match this filter.</Text>}
+          {groupedStudents.length ? groupedStudents.map(([group, students]) => <Box key={group} mb="lg"><Group gap="xs" mb="xs"><Text className="attendance-level-label">{group}</Text><Badge size="sm" color="gray" variant="light">{students.length}</Badge></Group><Stack gap="xs">{students.map((student) => <AttendanceStudentCard key={`${session.id}-${student.id}`} student={student} present={records.find((record) => record.student_id === student.id)?.status === 'Present'} remarks={remarkDrafts[student.id] ?? records.find((record) => record.student_id === student.id)?.remarks ?? ''} isTrial={false} onToggle={() => toggle(student)} onRemarkChange={(value) => setRemarkDrafts((current) => ({ ...current, [student.id]: value }))} onRemark={(value) => updateRemark(student, value)} onPhoto={() => openStudentDetails(student)} disabled={bulkPending || pendingStudents.has(student.id)} />)}</Stack></Box>) : <Text c="dimmed" py="md">No students match this filter.</Text>}
         </Box>
 
         <Box>
           <Group justify="space-between" mb="xs"><Text className="attendance-section-label" mb={0}>Walk-ins</Text><Button size="xs" leftSection={<IconUserPlus size={15} />} onClick={openWalkinPicker}>Add walk-in</Button></Group>
-          {walkins.length ? <Stack gap="xs">{walkins.map((student) => <AttendanceStudentCard key={`${session.id}-${student.id}`} student={student} present={records.find((record) => record.student_id === student.id)?.status === 'Present'} remarks={remarkDrafts[student.id] ?? records.find((record) => record.student_id === student.id)?.remarks ?? ''} isTrial={Boolean(records.find((record) => record.student_id === student.id)?.is_trial)} onToggle={() => toggle(student)} onTrial={(checked) => updateTrial(student, checked)} onRemarkChange={(value) => setRemarkDrafts((current) => ({ ...current, [student.id]: value }))} onRemark={(value) => updateRemark(student, value)} onPhoto={() => setPhotoView({ src: publicImageUrl('student-photos', student.photo_path), name: student.name })} onDelete={() => deleteWalkin(student.id)} disabled={bulkPending || pendingStudents.has(student.id)} />)}</Stack> : <Text size="sm" c="dimmed">No walk-ins recorded.</Text>}
+          {walkins.length ? <Stack gap="xs">{walkins.map((student) => <AttendanceStudentCard key={`${session.id}-${student.id}`} student={student} present={records.find((record) => record.student_id === student.id)?.status === 'Present'} remarks={remarkDrafts[student.id] ?? records.find((record) => record.student_id === student.id)?.remarks ?? ''} isTrial={Boolean(records.find((record) => record.student_id === student.id)?.is_trial)} onToggle={() => toggle(student)} onTrial={(checked) => updateTrial(student, checked)} onRemarkChange={(value) => setRemarkDrafts((current) => ({ ...current, [student.id]: value }))} onRemark={(value) => updateRemark(student, value)} onPhoto={() => openStudentDetails(student)} onDelete={() => deleteWalkin(student.id)} disabled={bulkPending || pendingStudents.has(student.id)} />)}</Stack> : <Text size="sm" c="dimmed">No walk-ins recorded.</Text>}
         </Box>
-      </Stack> : <EmptyState title="No sessions recorded" message="Create or generate a session from Classes, then return here." icon={IconUsers} />}
+      </Stack> : <EmptyState title="No sessions recorded" message={mode === 'history' ? `No sessions in ${dayjs(`${historyMonth}-01`).format('MMMM YYYY')}. Choose another month to review attendance.` : 'Create or generate a session from Classes, then return here.'} icon={IconUsers} />}
 
       <Modal opened={walkinOpened} onClose={walkinModal.close} title="Add walk-in" size="md" centered><Stack gap="sm"><TextInput aria-label="Search walk-in students" leftSection={<IconSearch size={17} />} placeholder="Search by name or phone…" value={walkinSearch} onChange={(event) => setWalkinSearch(event.currentTarget.value)} /><Box className="walkin-level-filters">{['All', 'Beginner', 'Intermediate', 'Advanced'].map((item) => <button type="button" key={item} className={walkinLevel === item ? 'active' : ''} onClick={() => setWalkinLevel(item)}>{item}</button>)}</Box><ScrollArea h={310} type="auto" offsetScrollbars><Stack gap={4} pr="xs">{filteredWalkins.length ? filteredWalkins.map((student) => {
         const selected = walkinId === String(student.id)
         return <button type="button" key={student.id} className={`walkin-student-option ${selected ? 'selected' : ''}`} aria-pressed={selected} onClick={() => setWalkinId(String(student.id))}><PersonAvatar name={student.name} src={publicImageUrl('student-photos', student.photo_path)} size={46} /><Box flex={1} ta="left" style={{ minWidth: 0 }}><Text fw={700} size="sm" truncate>{student.name}</Text><Text size="xs" c="dimmed" truncate>{student.level || student.status}{student.student_phone ? ` · ${student.student_phone}` : ''}</Text></Box><Badge color={student.status === 'Trial' ? 'orange' : 'green'} variant="light">{student.status}</Badge></button>
       }) : <Text c="dimmed" size="sm" ta="center" py="xl">No students match this search and level.</Text>}</Stack></ScrollArea><Button onClick={addWalkin} disabled={!walkinId || walkinPending} loading={walkinPending}>Add selected student</Button><Divider label="Student not listed?" /><Paper className="walkin-registration-handoff" p="md" radius="md" withBorder><Text fw={700}>Register a complete student profile</Text><Text size="sm" c="dimmed" mt={3}>Collect photo, identity, contacts, guardian details, school, level, monthly fee, and optional class enrollment. After saving, return here and select the student.</Text><Button mt="md" fullWidth variant="light" leftSection={<IconUserPlus size={16} />} onClick={() => { walkinModal.close(); onRegisterStudent() }}>Open student registration</Button></Paper><Button variant="default" onClick={walkinModal.close}>Cancel</Button></Stack></Modal>
       <PhotoLightbox src={photoView?.src || null} name={photoView?.name || 'Student photo'} opened={Boolean(photoView)} onClose={() => setPhotoView(null)} />
+      {isAdmin && <StudentsPage branchId={branchId} data={data} isAdmin dialogOnly dialogStudent={detailStudent} dialogRequest={detailRequest} onDialogClose={() => setDetailStudent(null)} onChanged={onChanged} />}
     </>
   )
 }

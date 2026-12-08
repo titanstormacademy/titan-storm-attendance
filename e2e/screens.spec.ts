@@ -198,6 +198,47 @@ test('student summary shows attendance, payment status, and the simplified payme
   await expect(page.getByRole('textbox', { name: 'Payment method' })).toHaveValue('Bank Transfer')
 })
 
+test('past attendance defaults to this month and groups dates newest first', async ({ page, isMobile }) => {
+  await page.clock.setFixedTime(new Date('2026-12-15T12:00:00'))
+  await loginAdmin(page)
+  const template = fixtureData().sessions[0]
+  await page.route('**/rest/v1/sessions?**', (route) => respond(route, [
+    { ...template, id: 511, session_date: '2026-11-07' },
+    { ...template, id: 512, session_date: '2026-11-21' },
+    { ...template, id: 513, session_date: '2026-12-05' },
+    { ...template, id: 514, session_date: '2026-12-12' },
+  ]))
+  await navigate(page, Boolean(isMobile), 'Attendance', 'Attendance')
+  await page.getByRole('button', { name: /Elite Development Training.*View/ }).click()
+  const month = page.getByRole('textbox', { name: 'Month', exact: true })
+  const pills = page.locator('.attendance-date-pills button')
+  await expect(month).toHaveValue('December 2026')
+  await expect(pills).toHaveText(['12 Dec 2026', '5 Dec 2026'])
+  await expect(pills.first()).toHaveAttribute('aria-pressed', 'true')
+  await month.click()
+  await page.getByRole('option', { name: 'November 2026' }).click()
+  await expect(pills).toHaveText(['21 Nov 2026', '7 Nov 2026'])
+  await pills.last().click()
+  await expect(pills.last()).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.attendance-date-pills')).toHaveCSS('flex-wrap', 'wrap')
+})
+
+test('attendance photos open student details for enrolled students and walk-ins', async ({ page, isMobile }) => {
+  await loginAdmin(page)
+  await navigate(page, Boolean(isMobile), 'Attendance', 'Attendance')
+  await page.getByRole('button', { name: /Elite Development Training/ }).first().click()
+  for (const name of ['Avery Basketball Student With A Long Name', 'Blake Trial']) {
+    await page.getByRole('button', { name: `View photo of ${name}`, exact: true }).click()
+    const dialog = page.getByRole('dialog', { name, exact: true })
+    await expect(dialog.getByRole('tab', { name: 'Summary', exact: true })).toHaveAttribute('aria-selected', 'true')
+    await expect(dialog.getByText('Last attendance', { exact: true })).toBeVisible()
+    await dialog.getByRole('tab', { name: 'Profile', exact: true }).click()
+    await page.keyboard.press('Escape')
+    await expect(dialog).not.toBeVisible()
+  }
+  await expect(page.locator('.attendance-summary-card.present')).toBeVisible()
+})
+
 test('trial attendance is tagged and excluded from counted report sessions', async ({ page, isMobile }) => {
   await loginAdmin(page)
   await navigate(page, Boolean(isMobile), 'Attendance', 'Attendance')

@@ -355,7 +355,7 @@ interface PageProps {
 
 function renderPage(page: PageKey, props: PageProps) {
   switch (page) {
-    case 'attendance': return <AttendancePage branchId={props.branchId} data={props.data} isAdmin={props.isAdmin} onRegisterStudent={props.registerStudentFromAttendance} />
+    case 'attendance': return <AttendancePage branchId={props.branchId} data={props.data} isAdmin={props.isAdmin} onRegisterStudent={props.registerStudentFromAttendance} onChanged={props.onChanged} />
     case 'students': return <StudentsPage branchId={props.branchId} data={props.data} isAdmin={props.isAdmin} createRequest={props.studentCreateRequest} onCreateHandled={props.onStudentCreateHandled} onChanged={props.onChanged} />
     case 'classes': return <ClassesPage branchId={props.branchId} data={props.data} onChanged={props.onChanged} />
     case 'coaches': return <CoachesPage branchId={props.branchId} branches={props.branches} data={props.data} onChanged={props.onChanged} />

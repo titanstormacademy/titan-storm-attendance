@@ -675,16 +675,10 @@ select {
 
 .attendance-date-pills {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
-  margin: 0 -4px 20px;
+  margin: 0 -4px;
   padding: 4px;
-  overflow-x: auto;
-  scrollbar-width: none;
-  scroll-snap-type: x proximity;
-}
-
-.attendance-date-pills::-webkit-scrollbar {
-  display: none;
 }
 
 .attendance-date-pills button {
@@ -696,7 +690,6 @@ select {
   color: #33456f;
   background: white;
   cursor: pointer;
-  scroll-snap-align: start;
   transition: color 0.2s ease, background-color 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
 }
 
