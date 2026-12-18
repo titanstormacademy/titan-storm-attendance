@@ -21,7 +21,7 @@ export function StudentsPage({ branchId, data, isAdmin, createRequest = 0, onCre
   const [opened, { open, close }] = useDisclosure(false)
   const [paymentOpened, paymentModal] = useDisclosure(false)
   const [search, setSearch] = useState('')
-  const [status, setStatus] = useState<string>('All')
+  const [status, setStatus] = useState<string>('Active')
   const [level, setLevel] = useState<string | null>('All')
   const [classFilter, setClassFilter] = useState<string | null>('All')
   const [form, setForm] = useState(blankStudent)
@@ -351,7 +351,7 @@ export function StudentsPage({ branchId, data, isAdmin, createRequest = 0, onCre
     <Paper className="student-filter-panel" p="md" radius="lg" withBorder mb="sm">
       <Stack gap="sm">
         <TextInput aria-label="Search students" leftSection={<IconSearch size={18} />} placeholder="Search by name or phone…" value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
-        <SegmentedControl className="student-status-filter" fullWidth value={status} onChange={setStatus} data={['All', 'Active', 'Trial', 'Inactive']} />
+        <SegmentedControl className="student-status-filter" fullWidth value={status} onChange={setStatus} data={['Active', 'All', 'Trial', 'Inactive']} />
         <Grid gutter="xs"><Grid.Col span={6}><Select aria-label="Filter students by level" value={level} onChange={setLevel} data={[{ value: 'All', label: 'All Levels' }, 'Beginner', 'Intermediate', 'Advanced']} allowDeselect={false} /></Grid.Col><Grid.Col span={6}><Select aria-label="Filter students by class" value={classFilter} onChange={setClassFilter} data={[{ value: 'All', label: 'All Classes' }, ...data.classes.map((item) => ({ value: String(item.id), label: item.label }))]} allowDeselect={false} /></Grid.Col></Grid>
       </Stack>
     </Paper>
