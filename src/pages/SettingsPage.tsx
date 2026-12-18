@@ -5,6 +5,7 @@ import { notifications } from '@mantine/notifications'
 import { IconBuilding, IconDeviceFloppy, IconEdit, IconKey, IconPhoto, IconPlus, IconUserShield } from '@tabler/icons-react'
 import { getBranchMemberships, getProfiles, removeUploadedImage, saveBranch, setSharedAdminPassword, updateAcademySettings, updateProfileAccess, uploadImage } from '../lib/api'
 import { PageHeader } from '../components/ui'
+import { BranchRegistrationForm } from '../components/BranchRegistrationForm'
 import { useNavigationGuard } from '../contexts/useNavigationGuard'
 import type { Branch, Profile } from '../types/models'
 
@@ -27,6 +28,7 @@ export function SettingsPage({ branches, settings, onChanged }: {
   const [auxiliaryError, setAuxiliaryError] = useState('')
   const [reloadRequest, setReloadRequest] = useState(0)
   const [branchBaseline, setBranchBaseline] = useState('')
+  const [registrationGuard, setRegistrationGuard] = useState({ dirty: false, pending: false })
   const [accessBaseline, setAccessBaseline] = useState('[]')
   const brandDirty = academyName !== settings.academy_name || defaultBranchId !== (settings.default_branch_id ? String(settings.default_branch_id) : null) || Boolean(logo)
   const passwordDirty = Boolean(adminPassword || confirmAdminPassword)
@@ -55,11 +57,12 @@ export function SettingsPage({ branches, settings, onChanged }: {
   }
 
   function closeBranch() {
-    if (confirmDiscard({ dirty: branchDirty, pending: saving })) branchModal.close()
+    if (confirmDiscard({ dirty: branchDirty || registrationGuard.dirty, pending: saving || registrationGuard.pending })) branchModal.close()
   }
 
   async function submitBranch() {
     if (!branchForm.name.trim()) return
+    if (!confirmDiscard(registrationGuard)) return
     setSaving(true)
     try {
       await saveBranch(branchForm)
@@ -166,8 +169,9 @@ export function SettingsPage({ branches, settings, onChanged }: {
         </Grid.Col>
       </Grid>
 
-      <Modal opened={branchOpened} onClose={closeBranch} title={branchForm.id ? 'Edit branch' : 'Add branch'} centered>
+      <Modal opened={branchOpened} onClose={closeBranch} title={branchForm.id ? 'Edit branch' : 'Add branch'} centered classNames={{ inner: 'branch-editor-modal-inner', content: 'branch-editor-modal-content', body: 'branch-editor-modal-body' }}>
         <Stack><TextInput label="Branch name" value={branchForm.name} onChange={(event) => setBranchForm({ ...branchForm, name: event.currentTarget.value })} required /><TextInput label="Subtitle / location" value={branchForm.subtitle || ''} onChange={(event) => setBranchForm({ ...branchForm, subtitle: event.currentTarget.value })} /><Select label="Status" value={branchForm.status} onChange={(value) => setBranchForm({ ...branchForm, status: value as Branch['status'] })} data={['Active', 'Inactive']} /><Group justify="flex-end"><Button variant="default" disabled={saving} onClick={closeBranch}>Cancel</Button><Button onClick={submitBranch} loading={saving}>Save branch</Button></Group></Stack>
+        {branchForm.id && branchOpened ? <BranchRegistrationForm key={branchForm.id} branchId={branchForm.id} onGuardChange={setRegistrationGuard} /> : !branchForm.id && <Text size="sm" c="dimmed" mt="md">Save this branch first, then edit it to connect a Google registration form.</Text>}
       </Modal>
     </>
   )

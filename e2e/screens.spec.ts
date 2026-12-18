@@ -166,6 +166,64 @@ const screens = [
   { label: 'Settings', heading: 'Settings' },
 ]
 
+test('branch registration saves its connection separately and provides setup instructions', async ({ page, isMobile }, testInfo) => {
+  await loginAdmin(page)
+  let connection: Record<string, unknown> | null = null
+  let branchWrites = 0
+  page.on('request', (request) => {
+    if (request.url().includes('/rest/v1/branches') && request.method() !== 'GET') branchWrites++
+  })
+  await page.route('**/rest/v1/branch_registration_forms?**', (route) => respond(route, connection))
+  await page.route('**/rest/v1/rpc/configure_registration_form', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ p_branch_id: 1, p_form_url: 'https://docs.google.com/forms/d/test-form/edit' })
+    connection = { branch_id: 1, form_url: 'https://docs.google.com/forms/d/test-form/edit', form_id: 'test-form', enabled: true, last_imported_at: null }
+    await respond(route, 'test-connection-key')
+  })
+  await page.route('**/rest/v1/rpc/disable_registration_form', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ p_branch_id: 1 })
+    connection = { ...connection, enabled: false }
+    await respond(route, null)
+  })
+  await navigate(page, Boolean(isMobile), 'Settings', 'Settings')
+  await page.getByRole('button', { name: 'Edit Main Academy Branch With A Long Name' }).click()
+  await expect(page.getByLabel('Google Form editor link')).toBeVisible()
+  await page.getByLabel('Google Form editor link').fill('https://example.com/form')
+  await page.getByRole('button', { name: 'Save connection & generate key' }).click()
+  await expect(page.getByText(/Paste the full Google Forms editor link/)).toBeVisible()
+  await page.getByLabel('Google Form editor link').fill('https://docs.google.com/forms/d/test-form/edit')
+  await page.getByRole('button', { name: 'Save connection & generate key' }).click()
+  await expect(page.getByText('Connection enabled', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('Connection key — copy before closing')).toHaveValue('test-connection-key')
+  await expect(page.getByRole('button', { name: 'Copy Google Forms setup code' })).toBeVisible()
+  await expectNoHorizontalOverflow(page)
+  expect(await page.getByRole('dialog', { name: 'Edit branch' }).evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
+  const bounds = await page.getByRole('dialog', { name: 'Edit branch' }).evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    return { left: rect.left, right: rect.right, viewportWidth: visualViewport?.width || innerWidth }
+  })
+  expect(bounds.left).toBeGreaterThanOrEqual(-1)
+  expect(bounds.right).toBeLessThanOrEqual(bounds.viewportWidth + 1)
+  await page.screenshot({ path: testInfo.outputPath('branch-registration.png') })
+  await page.getByRole('button', { name: 'Copy Google Forms setup code' }).scrollIntoViewIfNeeded()
+  await page.screenshot({ path: testInfo.outputPath('branch-registration-setup.png') })
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByRole('button', { name: 'Disable imports' }).click()
+  await expect(page.getByText('Not enabled', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('Connection key — copy before closing')).toHaveCount(0)
+  expect(branchWrites).toBe(0)
+})
+
+test('registration settings failure does not prevent editing branch details', async ({ page, isMobile }) => {
+  await loginAdmin(page)
+  await page.route('**/rest/v1/branch_registration_forms?**', (route) => respond(route, { message: 'Migration missing' }, 404))
+  await navigate(page, Boolean(isMobile), 'Settings', 'Settings')
+  await page.getByRole('button', { name: 'Edit Main Academy Branch With A Long Name' }).click()
+  await expect(page.getByText(/Could not load registration settings/)).toBeVisible()
+  await expect(page.getByLabel('Branch name')).toBeEnabled()
+  await expect(page.getByRole('dialog', { name: 'Edit branch' }).getByRole('button', { name: 'Save branch', exact: true })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Save connection & generate key' })).toHaveCount(0)
+})
+
 test('overview prioritizes monthly pulse, birthdays, and fee collection status', async ({ page }) => {
   await loginAdmin(page)
   await expect(page.getByRole('heading', { name: 'Monthly pulse' })).toBeVisible()

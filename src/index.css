@@ -1284,7 +1284,8 @@ select {
     overflow-y: auto;
   }
 
-  .student-profile-modal-inner {
+  .student-profile-modal-inner,
+  .branch-editor-modal-inner {
     width: var(--viewport-width) !important;
     max-width: var(--viewport-width) !important;
     height: var(--viewport-height) !important;
@@ -1294,7 +1295,8 @@ select {
     padding: 0 !important;
   }
 
-  .student-profile-modal-content {
+  .student-profile-modal-content,
+  .branch-editor-modal-content {
     position: fixed !important;
     top: var(--viewport-top) !important;
     left: var(--viewport-left) !important;
@@ -1309,7 +1311,8 @@ select {
     overflow: hidden;
   }
 
-  .student-profile-modal-body {
+  .student-profile-modal-body,
+  .branch-editor-modal-body {
     min-height: 0;
     flex: 1 1 auto;
     overflow-x: hidden;
