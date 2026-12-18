@@ -71,8 +71,9 @@ export function AttendancePage({ branchId, data, isAdmin, onRegisterStudent, onC
   const allEnrolled = data.students.filter((student) => effectiveEnrollmentIds.has(student.id) && (mode === 'history' || student.status !== 'Inactive'))
   const markAllEligible = allEnrolled.filter((student) => student.status !== 'Inactive')
   const visibleEnrolled = allEnrolled.filter((student) => student.name.toLowerCase().includes(search.toLowerCase()) && (level === 'All' || student.level === level))
-  const walkins = data.students.filter((student) => !effectiveEnrollmentIds.has(student.id) && records.some((record) => record.student_id === student.id))
-  const possibleWalkins = data.students.filter((student) => !effectiveEnrollmentIds.has(student.id) && student.status !== 'Inactive')
+  const recordedStudentIds = new Set(records.map((record) => record.student_id))
+  const walkins = data.students.filter((student) => !effectiveEnrollmentIds.has(student.id) && recordedStudentIds.has(student.id))
+  const possibleWalkins = data.students.filter((student) => !effectiveEnrollmentIds.has(student.id) && !recordedStudentIds.has(student.id) && student.status !== 'Inactive')
   const filteredWalkins = possibleWalkins.filter((student) => {
     const needle = walkinSearch.trim().toLowerCase()
     return (!needle || [student.name, student.student_phone, student.parent_contact].some((value) => value?.toLowerCase().includes(needle)))
@@ -289,7 +290,7 @@ export function AttendancePage({ branchId, data, isAdmin, onRegisterStudent, onC
 
   async function addWalkin() {
     if (!session || !academyClass || walkinPending) return
-    const student = data.students.find((item) => String(item.id) === walkinId)
+    const student = possibleWalkins.find((item) => String(item.id) === walkinId)
     if (!student) return
     setWalkinPending(true)
     try {

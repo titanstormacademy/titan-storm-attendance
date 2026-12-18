@@ -297,6 +297,58 @@ test('attendance photos open student details for enrolled students and walk-ins'
   await expect(page.locator('.attendance-summary-card.present')).toBeVisible()
 })
 
+test('walk-in picker excludes recorded students and allows re-adding only after removal', async ({ page, isMobile }) => {
+  await loginAdmin(page, { secondClass: true })
+  const fixture = fixtureData()
+  let records = [...fixture.attendance]
+  await page.route('**/rest/v1/attendance?**', async (route) => {
+    if (route.request().method() === 'DELETE') {
+      const url = new URL(route.request().url())
+      expect(url.searchParams.get('session_id')).toBe('eq.501')
+      const studentId = Number(url.searchParams.get('student_id')?.replace('eq.', ''))
+      records = records.filter((record) => record.student_id !== studentId)
+      return respond(route, null)
+    }
+    return respond(route, records)
+  })
+  await page.route('**/rest/v1/rpc/set_attendance_status', async (route) => {
+    const input = route.request().postDataJSON() as { p_student_id: number; p_session_id: number; p_status: string }
+    expect(input.p_session_id).toBe(501)
+    const saved = { ...fixture.attendance[1], student_id: input.p_student_id, status: input.p_status }
+    records = [...records.filter((record) => record.student_id !== saved.student_id), saved]
+    return respond(route, saved)
+  })
+  await navigate(page, Boolean(isMobile), 'Attendance', 'Attendance')
+  await page.getByRole('button', { name: /Elite Development Training/ }).first().click()
+  const picker = page.getByRole('dialog', { name: 'Add walk-in', exact: true })
+  const blakeOption = picker.getByRole('button', { name: /Blake Trial/ })
+  await page.getByRole('button', { name: 'Add walk-in', exact: true }).click()
+  await expect(blakeOption).toHaveCount(0)
+  await expect(picker.getByRole('button', { name: /Avery Basketball Student/ })).toHaveCount(0)
+  await expect(picker.getByRole('button', { name: /Casey Saturday/ })).toBeVisible()
+  await picker.getByLabel('Search walk-in students').fill('Blake')
+  await expect(blakeOption).toHaveCount(0)
+  await expect(picker.getByRole('button', { name: 'Add selected student' })).toBeDisabled()
+  await picker.getByRole('button', { name: 'Cancel', exact: true }).click()
+
+  await page.getByRole('button', { name: 'Remove Blake Trial', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Remove Blake Trial', exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Add walk-in', exact: true }).click()
+  await blakeOption.click()
+  await picker.getByRole('button', { name: 'Add selected student' }).click()
+  await expect(picker).not.toBeVisible()
+  await expect(page.getByRole('button', { name: 'Remove Blake Trial', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Add walk-in', exact: true }).click()
+  await expect(blakeOption).toHaveCount(0)
+  await picker.getByRole('button', { name: 'Cancel', exact: true }).click()
+
+  await page.getByRole('button', { name: 'Mark Blake Trial not present', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Mark Blake Trial present', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Add walk-in', exact: true }).click()
+  await expect(blakeOption).toHaveCount(0)
+  await expect(picker.getByRole('button', { name: /Casey Saturday/ })).toBeVisible()
+})
+
 test('trial attendance is tagged and excluded from counted report sessions', async ({ page, isMobile }) => {
   await loginAdmin(page)
   await navigate(page, Boolean(isMobile), 'Attendance', 'Attendance')
