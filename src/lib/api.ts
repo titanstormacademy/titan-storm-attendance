@@ -189,6 +189,15 @@ export async function getAttendance(sessionId: number) {
   return (unwrap(await supabase.from('attendance').select('*').eq('session_id', sessionId)) || []) as Attendance[]
 }
 
+export type AttendanceStudent = Pick<Student, 'id' | 'branch_id' | 'name' | 'status' | 'level' | 'photo_path' | 'student_phone' | 'parent_contact'>
+
+export async function getWalkinDirectory(sessionId: number) {
+  return unwrap(await supabase.rpc('get_walkin_directory', { p_session_id: sessionId })) as {
+    students: AttendanceStudent[]
+    branches: Pick<Branch, 'id' | 'name'>[]
+  }
+}
+
 export async function saveAttendance(record: Pick<Attendance, 'student_id' | 'session_id' | 'class_id' | 'branch_id' | 'attendance_date' | 'status' | 'remarks'>) {
   return unwrap(await supabase.from('attendance').upsert(record, { onConflict: 'student_id,session_id' }).select().single()) as Attendance
 }

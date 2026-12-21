@@ -37,7 +37,7 @@ async function respond(route: Route, body: unknown, status = 200) {
   await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body), headers: { 'access-control-allow-origin': '*' } })
 }
 
-type BackendOptions = { failBootstrap?: boolean; failReport?: boolean; failSettings?: boolean; secondClass?: boolean; pastEnrollment?: boolean; multiBranch?: boolean }
+type BackendOptions = { failBootstrap?: boolean; failReport?: boolean; failSettings?: boolean; secondClass?: boolean; pastEnrollment?: boolean; multiBranch?: boolean; basic?: boolean }
 
 async function mockAdminBackend(page: Page, options: BackendOptions = {}) {
   const data = fixtureData()
@@ -78,9 +78,23 @@ async function mockAdminBackend(page: Page, options: BackendOptions = {}) {
     if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' } })
     if (url.pathname === '/auth/v1/signup') return respond(route, { access_token: jwt(), token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, refresh_token: 'ux-refresh', user: { id: userId, aud: 'authenticated', role: 'authenticated', is_anonymous: true, app_metadata: {}, user_metadata: { full_name: 'UX Admin' }, created_at: new Date().toISOString() } })
     if (url.pathname === '/rest/v1/rpc/login_with_shared_admin_password') { admin = true; return respond(route, { ok: true, profile: { id: userId, full_name: 'UX Admin', role: 'admin' } }) }
+    if (url.pathname === '/rest/v1/rpc/login_as_basic') return respond(route, { id: userId, full_name: 'UX Staff', role: 'staff' })
+    if (url.pathname === '/rest/v1/rpc/get_basic_bootstrap') {
+      const branchId = request.postDataJSON().p_branch_id
+      return respond(route, {
+        students: data.students.filter((item) => item.branch_id === branchId).map((item) => ({ ...item, student_phone: '', parent_contact: '', monthly_fee: null })),
+        coaches: [], classes: data.classes.filter((item) => item.branch_id === branchId),
+        sessions: data.sessions.filter((item) => item.branch_id === branchId),
+        enrollments: data.enrollments.filter((item) => item.branch_id === branchId), payments: [],
+      })
+    }
+    if (url.pathname === '/rest/v1/rpc/get_walkin_directory') return respond(route, {
+      students: data.students.map((item) => ({ ...item, student_phone: admin ? item.student_phone : '', parent_contact: admin ? item.parent_contact : '' })),
+      branches: [{ id: 1, name: 'Main Academy Branch With A Long Name' }, { id: 2, name: 'Second Branch' }],
+    })
     if (url.pathname === '/rest/v1/profiles') {
       const single = request.headers().accept?.includes('vnd.pgrst.object') || url.searchParams.has('id')
-      return respond(route, single ? { id: userId, full_name: 'UX Admin', role: 'admin' } : [{ id: userId, full_name: 'UX Admin', role: 'admin' }])
+      return respond(route, single ? { id: userId, full_name: 'UX Admin', role: options.basic ? 'staff' : 'admin' } : [{ id: userId, full_name: 'UX Admin', role: 'admin' }])
     }
     if (url.pathname === '/rest/v1/branches') return respond(route, [{ id: 1, name: 'Main Academy Branch With A Long Name', subtitle: 'City Sports Centre', status: 'Active' }, { id: 2, name: 'Second Branch', subtitle: 'North Centre', status: 'Active' }])
     if (url.pathname === '/rest/v1/academy_settings') return respond(route, { academy_name: 'Titan Storm Basketball Academy', logo_path: null, default_branch_id: 1 })
@@ -99,13 +113,21 @@ async function mockAdminBackend(page: Page, options: BackendOptions = {}) {
     if (url.pathname === '/rest/v1/enrollments') return respond(route, scoped(data.enrollments))
     if (url.pathname === '/rest/v1/payments') return respond(route, scoped(data.payments))
     if (url.pathname === '/rest/v1/attendance') {
+      if (request.method() === 'DELETE') {
+        const studentId = Number(url.searchParams.get('student_id')?.replace('eq.', ''))
+        const sessionId = Number(url.searchParams.get('session_id')?.replace('eq.', ''))
+        data.attendance = data.attendance.filter((item) => item.student_id !== studentId || item.session_id !== sessionId)
+        return respond(route, null)
+      }
       if (options.failReport && url.searchParams.get('select')?.includes('student:students')) return respond(route, { message: 'Report unavailable' }, 500)
       if (url.searchParams.get('select')?.includes('student:students')) return respond(route, data.reportAttendance)
       if (url.searchParams.get('select')?.includes('class:classes')) {
         const studentId = Number(url.searchParams.get('student_id')?.replace('eq.', ''))
         return respond(route, data.attendance.filter((record) => !studentId || record.student_id === studentId).map((record) => ({ ...record, class: { id: record.class_id, label: data.classes.find((item) => item.id === record.class_id)?.label || 'Class' } })))
       }
-      return respond(route, data.attendance)
+      return respond(route, data.attendance.filter((item) =>
+        (!url.searchParams.has('session_id') || `eq.${item.session_id}` === url.searchParams.get('session_id'))
+        && (!url.searchParams.has('status') || `eq.${item.status}` === url.searchParams.get('status'))))
     }
     if (url.pathname === '/rest/v1/student_month_remarks') {
       if (request.method() === 'POST') return respond(route, { id: 1001, branch_id: 1, ...request.postDataJSON() })
@@ -113,7 +135,8 @@ async function mockAdminBackend(page: Page, options: BackendOptions = {}) {
     }
     if (url.pathname === '/rest/v1/coach_attendance') return respond(route, data.coachAttendance)
     if (url.pathname === '/rest/v1/head_coach_rates') return options.failSettings ? respond(route, { message: 'Settings unavailable' }, 500) : respond(route, [{ id: 901, min_students: 1, max_students: 49, min_fee: 0, max_fee: 99999, payout: 30 }])
-    if (url.pathname === '/rest/v1/branch_memberships') return respond(route, [])
+    if (url.pathname === '/rest/v1/branch_memberships') return options.failSettings ? respond(route, { message: 'Settings unavailable' }, 500) : respond(route, [])
+    if (url.pathname === '/rest/v1/coach_payroll_months') return respond(route, null)
     if (url.pathname === '/rest/v1/coach_payments') return respond(route, [])
     if (url.pathname === '/rest/v1/rpc/record_student_payment') {
       const input = request.postDataJSON() as { p_student_id: number; p_fee_months: string[]; p_amount: number; p_status: string }
@@ -137,22 +160,36 @@ async function mockAdminBackend(page: Page, options: BackendOptions = {}) {
       const record = data.attendance.find((item) => item.student_id === input.p_student_id)!
       record.is_trial = input.p_is_trial
       const reportRecord = data.reportAttendance.find((item) => item.student_id === input.p_student_id)!
-      reportRecord.is_trial = input.p_is_trial
+      if (reportRecord) reportRecord.is_trial = input.p_is_trial
+      return respond(route, record)
+    }
+    if (['/rest/v1/rpc/set_attendance_status', '/rest/v1/rpc/set_attendance_remark'].includes(url.pathname)) {
+      const input = request.postDataJSON()
+      let record = data.attendance.find((item) => item.student_id === input.p_student_id && item.session_id === input.p_session_id)
+      if (!record) {
+        const session = data.sessions.find((item) => item.id === input.p_session_id)!
+        record = { student_id: input.p_student_id, session_id: session.id, class_id: session.class_id, branch_id: session.branch_id, attendance_date: session.session_date, status: '', remarks: '', is_trial: data.students.find((item) => item.id === input.p_student_id)?.status === 'Trial' }
+        data.attendance.push(record)
+      }
+      if (input.p_status !== undefined) record.status = input.p_status
+      if (input.p_remarks !== undefined) record.remarks = input.p_remarks
       return respond(route, record)
     }
     if (url.pathname === '/rest/v1/rpc/get_head_coach_commission') return respond(route, { type: 'Head', units: 1, students: 1, commission: 30, unmatched: 0, items: [{ paymentId: 701, studentId: 201, studentName: data.students[0].name, feeMonth: data.month.slice(0, 7), dateReceived: data.today, receivedMonth: data.month.slice(0, 7), fee: 150, payout: 30 }] })
     if (url.pathname === '/rest/v1/rpc/get_assistant_pay') return respond(route, { type: 'Assistant', month: data.month.slice(0, 7), hours: 1.5, hourlyRate: 80, total: 120, sessions: [{ date: data.today, className: data.classes[0].label, hours: 1.5 }] })
     return respond(route, [])
   })
+  return data
 }
 
 async function loginAdmin(page: Page, options: BackendOptions = {}) {
-  await mockAdminBackend(page, options)
+  const data = await mockAdminBackend(page, options)
   await page.goto('/')
   await page.getByLabel('Your name').fill('UX Admin')
-  await page.getByLabel(/Password/).fill('shared-password')
+  if (!options.basic) await page.getByLabel(/Password/).fill('shared-password')
   await page.getByRole('button', { name: 'Enter' }).click()
   if (!options.failBootstrap) await expect(page.getByRole('heading', { name: /Good .* team/ })).toBeVisible()
+  return data
 }
 
 async function navigate(page: Page, isMobile: boolean, label: string, heading: string | RegExp) {
@@ -190,7 +227,7 @@ const screens = [
   { label: 'Attendance', heading: 'Attendance' },
   { label: 'Students', heading: 'Students' },
   { label: 'Classes & sessions', heading: 'Classes' },
-  { label: 'Coaches', heading: 'Coaches' },
+  { label: 'Coaches', heading: 'Coach payroll' },
   { label: 'Reports', heading: 'Reports' },
   { label: 'Settings', heading: 'Settings' },
 ]
@@ -378,6 +415,130 @@ test('walk-in picker excludes recorded students and allows re-adding only after 
   await expect(picker.getByRole('button', { name: /Casey Saturday/ })).toBeVisible()
 })
 
+for (const basic of [false, true]) {
+  test(`${basic ? 'basic staff' : 'admin'} can add cross-branch walk-ins and retain their attendance`, async ({ page, isMobile }, testInfo) => {
+    test.setTimeout(60_000)
+    const fixture = await loginAdmin(page, { multiBranch: true, basic })
+    await navigate(page, Boolean(isMobile), 'Attendance', 'Attendance')
+    await page.getByRole('button', { name: /Elite Development Training/ }).first().click()
+    await page.getByRole('button', { name: 'Add walk-in', exact: true }).click()
+    const picker = page.getByRole('dialog', { name: 'Add walk-in', exact: true })
+    await expect(picker.getByLabel('Student branch')).toHaveValue('Main Academy Branch With A Long Name')
+    await expect(picker.getByRole('button', { name: /Casey Partial/ })).toHaveCount(0)
+    await picker.getByLabel('Student branch').click()
+    await page.getByRole('option', { name: 'Second Branch', exact: true }).click()
+    await expect(picker.getByRole('button', { name: /Frankie Inactive/ })).toHaveCount(0)
+    await picker.getByRole('button', { name: /Casey Partial/ }).click()
+    await picker.getByLabel('Student branch').click()
+    await page.getByRole('option', { name: 'Main Academy Branch With A Long Name', exact: true }).click()
+    await expect(picker.getByRole('button', { name: 'Add selected student' })).toBeDisabled()
+    await picker.getByLabel('Student branch').click()
+    await page.getByRole('option', { name: 'Second Branch', exact: true }).click()
+    await picker.getByLabel('Search walk-in students').fill('Casey')
+    await picker.getByRole('button', { name: /Casey Partial/ }).click()
+    await expect.poll(() => picker.evaluate((element) => {
+      const rect = element.getBoundingClientRect()
+      return rect.left >= -1 && rect.right <= (visualViewport?.width || innerWidth) + 1
+    })).toBe(true)
+    if (!basic && ['chromium', 'narrow'].includes(testInfo.project.name)) await page.screenshot({ path: testInfo.outputPath('walkin-branch-filter.png') })
+    await picker.getByRole('button', { name: 'Add selected student' }).click()
+    const summary = page.locator('.attendance-summary-card.present')
+    await expect(summary).toContainText('Regular 2')
+    await expect(summary.getByLabel('Present students by level')).toContainText('Intermediate 2')
+    expect(fixture.attendance.filter((item) => item.student_id === 210)).toHaveLength(1)
+    expect(fixture.attendance.find((item) => item.student_id === 210)).toMatchObject({ branch_id: 1, session_id: 501, is_trial: false })
+    expect(fixture.students.find((item) => item.id === 210)?.branch_id).toBe(2)
+
+    const remark = page.getByLabel('Remarks for Casey Partial')
+    await remark.fill('Replacement from last month')
+    await remark.press('Tab')
+    await expect.poll(() => fixture.attendance.find((item) => item.student_id === 210)?.remarks).toBe('Replacement from last month')
+    await page.getByRole('button', { name: 'Mark Casey Partial as a trial session' }).click()
+    await expect(summary).toContainText('Regular 1')
+    await page.reload()
+    await expect(page.getByRole('button', { name: 'Remove trial tag from Casey Partial' })).toBeVisible()
+    await expect(remark).toHaveValue('Replacement from last month')
+    await page.getByRole('button', { name: 'Remove trial tag from Casey Partial' }).click()
+    await expect(summary).toContainText('Regular 2')
+    await page.getByRole('button', { name: 'Add walk-in', exact: true }).click()
+    await picker.getByLabel('Student branch').click()
+    await page.getByRole('option', { name: 'Second Branch', exact: true }).click()
+    await expect(picker.getByRole('button', { name: /Casey Partial/ })).toHaveCount(0)
+    await picker.getByRole('button', { name: 'Cancel', exact: true }).click()
+
+    if (!basic) {
+      await page.getByRole('button', { name: 'View photo of Casey Partial', exact: true }).click()
+      const details = page.getByRole('dialog')
+      await expect(details.getByText('1 / 4', { exact: true })).toBeVisible()
+      await details.getByRole('tab', { name: 'Profile', exact: true }).click()
+      await expect(details.getByText('North Training', { exact: true }).first()).toBeVisible()
+      await details.getByRole('textbox', { name: 'Full name', exact: true }).fill('Casey Updated')
+      const save = page.waitForRequest((request) => request.url().includes('/rpc/save_student_with_enrollments') && request.method() === 'POST')
+      await details.getByRole('button', { name: 'Save student', exact: true }).click()
+      expect((await save).postDataJSON()).toMatchObject({ p_branch_id: 2, p_student: { id: 210 } })
+      await expect(page.getByRole('button', { name: 'Remove Casey Updated', exact: true })).toBeVisible()
+      await navigate(page, Boolean(isMobile), 'Reports', 'Reports')
+      const month = new Intl.DateTimeFormat('en-US', { month: 'long' }).format(new Date())
+      await expect(page.getByRole('button', { name: new RegExp(`^Casey Updated, ${month}:`) })).toHaveAccessibleName(/Partial, attended 1 of 4$/)
+      await page.getByRole('textbox', { name: 'Filter reports by branch' }).click()
+      await page.getByRole('option', { name: 'Second Branch', exact: true }).click()
+      await expect(page.getByRole('button', { name: new RegExp(`^Casey Updated, ${month}:`) })).toHaveAccessibleName(/attended 1 of 4$/)
+      await page.getByRole('textbox', { name: 'Filter reports by branch' }).click()
+      await page.getByRole('option', { name: 'Main Academy Branch With A Long Name', exact: true }).click()
+      await expect(page.getByRole('button', { name: 'Open Casey Updated details', exact: true })).toHaveCount(0)
+    }
+  })
+}
+
+test('walk-in ledger counts 3/4 and 5/4 as 8/8 and excludes trials and unmarked visits', async ({ page, isMobile }) => {
+  await page.clock.setFixedTime(new Date('2026-03-15T12:00:00'))
+  const fixture = await loginAdmin(page, { multiBranch: true })
+  fixture.enrollments[0].start_date = '2026-01-01'
+  fixture.enrollments[0].end_date = '2026-02-28'
+  fixture.attendance = [
+    ...[1, 8, 15].map((day, index) => ({ ...fixture.attendance[0], session_id: 800 + index, attendance_date: `2026-01-${String(day).padStart(2, '0')}` })),
+    ...[1, 8, 15, 22, 25].map((day, index) => ({ ...fixture.attendance[0], session_id: 810 + index, class_id: index === 4 ? 403 : index === 3 ? 402 : 401, branch_id: index === 4 ? 2 : 1, attendance_date: `2026-02-${String(day).padStart(2, '0')}` })),
+    { ...fixture.attendance[0], session_id: 820, class_id: 403, branch_id: 2, attendance_date: '2026-02-26', is_trial: true },
+    { ...fixture.attendance[0], session_id: 821, class_id: 403, branch_id: 2, attendance_date: '2026-02-27', status: '' },
+  ]
+  await navigate(page, Boolean(isMobile), 'Reports', 'Reports')
+  await expect(page.getByRole('button', { name: /^Avery Basketball Student With A Long Name, January:/ })).toHaveAccessibleName(/attended 3 of 4$/)
+  await expect(page.getByRole('button', { name: /^Avery Basketball Student With A Long Name, February:/ })).toHaveAccessibleName(/attended 5 of 4$/)
+  await expect(page.locator('.ledger-attendance-total').filter({ hasText: '8 / 8' }).first()).toBeVisible()
+  await page.getByRole('textbox', { name: 'Filter reports by branch' }).click()
+  await page.getByRole('option', { name: 'Main Academy Branch With A Long Name', exact: true }).click()
+  await expect(page.getByRole('button', { name: /^Avery Basketball Student With A Long Name, February:/ })).toHaveAccessibleName(/attended 5 of 4$/)
+})
+
+test('walk-in directory failures show a retry without hiding visiting students silently', async ({ page, isMobile }) => {
+  await loginAdmin(page)
+  await page.route('**/rest/v1/rpc/get_walkin_directory', (route) => respond(route, { message: 'Directory unavailable' }, 500))
+  await navigate(page, Boolean(isMobile), 'Attendance', 'Attendance')
+  await page.getByRole('button', { name: /Elite Development Training/ }).first().click()
+  await expect(page.getByText('Could not load attendance')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Add walk-in', exact: true })).toHaveCount(0)
+  await page.unroute('**/rest/v1/rpc/get_walkin_directory')
+  await page.getByRole('button', { name: 'Retry', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Add walk-in', exact: true })).toBeVisible()
+})
+
+test('all present only submits enrolled students and retains walk-in attendance', async ({ page, isMobile }) => {
+  await loginAdmin(page, { secondClass: true })
+  let submitted = false
+  await page.route('**/rest/v1/rpc/mark_all_present', async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ p_session_id: 501, p_student_ids: [201] })
+    submitted = true
+    return respond(route, fixtureData().attendance)
+  })
+  await navigate(page, Boolean(isMobile), 'Attendance', 'Attendance')
+  await page.getByRole('button', { name: /Elite Development Training/ }).first().click()
+  await page.getByRole('button', { name: 'All present', exact: true }).click()
+  await expect(page.locator('.attendance-summary-card.present')).toContainText('Regular 1')
+  await expect(page.getByRole('button', { name: 'Remove Blake Trial', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Remove trial tag from Blake Trial' })).toBeVisible()
+  expect(submitted).toBe(true)
+})
+
 test('trial attendance is tagged and excluded from counted report sessions', async ({ page, isMobile }) => {
   await loginAdmin(page)
   await navigate(page, Boolean(isMobile), 'Attendance', 'Attendance')
@@ -423,6 +584,7 @@ test('student photo lightbox stays contained on phone screens', async ({ page, i
   await navigate(page, true, 'Attendance', 'Attendance')
   await page.getByRole('button', { name: /Elite Development Training/ }).first().click()
   await page.getByRole('button', { name: /View photo of Avery Basketball Student/ }).click()
+  await page.getByRole('dialog').getByRole('button', { name: /View photo of Avery Basketball Student/ }).click()
   await expect(page.getByText('Avery Basketball Student With A Long Name', { exact: true }).last()).toBeVisible()
   const bounds = await page.locator('.photo-lightbox-content').evaluate((content) => {
     const contentRect = content.getBoundingClientRect()
@@ -789,8 +951,8 @@ test('report and settings failures remain visible with retry actions', async ({ 
   await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Copy' })).toBeDisabled()
   await navigate(page, Boolean(isMobile), 'Settings', 'Settings')
-  await expect(page.getByText('Could not load access and commission settings')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Save rate table' })).toBeDisabled()
+  await expect(page.getByText('Could not load team access')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible()
 })
 
 test('every admin screen renders without horizontal overflow in light and dark mode', async ({ page, isMobile }) => {
@@ -831,8 +993,8 @@ test('primary interaction on every admin screen is reachable', async ({ page, is
   await expect(page.getByRole('button', { name: 'Save note' })).toBeVisible()
   await page.keyboard.press('Escape')
 
-  await navigate(page, Boolean(isMobile), 'Coaches', 'Coaches')
-  await page.getByRole('button', { name: 'Add coach' }).click()
+  await navigate(page, Boolean(isMobile), 'Coaches', 'Coach payroll')
+  await page.getByRole('button', { name: 'Add coach profile' }).click()
   await expect(page.getByRole('dialog')).toBeVisible()
   await page.getByRole('button', { name: 'Cancel' }).click()
 

@@ -1,6 +1,6 @@
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(37);
+select plan(46);
 
 insert into auth.users (id, email) values ('00000000-0000-4000-8000-000000000001', 'admin@example.test');
 select is((select role::text from public.profiles where id = '00000000-0000-4000-8000-000000000001'), 'staff', 'new accounts always start as staff');
@@ -86,8 +86,19 @@ select lives_ok($$select public.set_attendance_status(9003, 9001, 'Present')$$, 
 select is((select is_trial from public.attendance where student_id = 9003 and session_id = 9001), true, 'trial student attendance defaults to trial');
 select lives_ok($$select public.set_attendance_trial(9003, 9001, false)$$, 'coach can correct the trial identifier');
 select is((select is_trial from public.attendance where student_id = 9003 and session_id = 9001), false, 'corrected attendance is counted normally');
+select lives_ok($$select public.set_attendance_status(9003, 9001, 'Present')$$, 'repeated marking remains valid');
+select is((select count(*)::integer from public.attendance where student_id = 9003 and session_id = 9001), 1, 'repeated marking does not duplicate attendance');
+select is((select is_trial from public.attendance where student_id = 9003 and session_id = 9001), false, 'status update preserves a corrected trial tag');
+select lives_ok($$select public.set_attendance_remark(9003, 9001, 'Replacement')$$, 'walk-in remark can be updated');
+select is((select status::text from public.attendance where student_id = 9003 and session_id = 9001), 'Present', 'remark update preserves present status');
+select is((select is_trial from public.attendance where student_id = 9003 and session_id = 9001), false, 'remark update preserves a corrected trial tag');
 select lives_ok($$select public.set_attendance_status(9004, 9001, 'Present')$$, 'enrolled trial student attendance can be marked present');
 select is((select is_trial from public.attendance where student_id = 9004 and session_id = 9001), false, 'enrolled trial student attendance is counted normally');
+select lives_ok(
+  $$select * from public.mark_all_present(9001, array[9004]::bigint[])$$,
+  'all-present accepts enrolled students whose profile is Trial'
+);
+select is((select is_trial from public.attendance where student_id = 9004 and session_id = 9001), false, 'all-present keeps enrolled trial-profile students counted normally');
 select throws_ok(
   $$select public.set_attendance_trial(9004, 9001, true)$$,
   'P0001',
@@ -106,6 +117,111 @@ select throws_ok(
   'All-present contains an ineligible student',
   'all-present rejects inactive or unenrolled students'
 );
+
+select lives_ok($test$
+do $checks$
+declare
+  v_directory jsonb;
+  v_student jsonb;
+  v_denied boolean;
+  v_sql text;
+begin
+  insert into public.branches (id, name) values (9002, 'Visiting student home branch');
+  insert into public.students (id, branch_id, name, status, student_phone, parent_contact, nric, monthly_fee) values
+    (9005, 9002, 'Visiting Active', 'Active', '0123456789', '0198765432', 'PRIVATE', 150),
+    (9006, 9002, 'Visiting Trial', 'Trial', '', '', '', null),
+    (9007, 9002, 'Visiting Inactive', 'Inactive', '', '', '', null);
+  insert into public.classes (id, branch_id, label, day_of_week)
+  values (9002, 9002, 'Home class', 'Saturday');
+  insert into public.enrollments (branch_id, student_id, class_id, start_date)
+  values (9002, 9005, 9002, current_date);
+  insert into public.sessions (id, branch_id, class_id, session_date) values
+    (9002, 1, 9001, current_date - 1), (9003, 9002, 9002, current_date);
+
+  perform public.set_attendance_status(9005, 9001, 'Present');
+  perform public.set_attendance_remark(9005, 9001, 'Replacement from last month');
+  perform public.set_attendance_status(9005, 9001, 'Present');
+  assert (select count(*) = 1 from public.attendance where student_id = 9005 and session_id = 9001), 'same visit is not duplicated';
+  assert (select branch_id = 1 and class_id = 9001 and attendance_date = current_date and not is_trial and remarks = 'Replacement from last month'
+    from public.attendance where student_id = 9005 and session_id = 9001), 'attendance belongs to receiving session and preserves remarks';
+  assert (select branch_id = 9002 from public.students where id = 9005), 'home branch is unchanged';
+  assert (select count(*) = 1 and min(class_id) = 9002 from public.enrollments where student_id = 9005), 'enrollment stays in home class';
+  assert not exists(select 1 from public.payments where student_id = 9005), 'attendance creates no payment';
+  perform public.set_attendance_status(9006, 9001, 'Present');
+  assert (select is_trial from public.attendance where student_id = 9006 and session_id = 9001), 'cross-branch Trial student defaults to a trial visit';
+  perform public.set_attendance_trial(9006, 9001, false);
+  perform public.set_attendance_status(9006, 9001, 'Present');
+  perform public.set_attendance_remark(9006, 9001, 'Corrected');
+  assert (select not is_trial from public.attendance where student_id = 9006 and session_id = 9001), 'trial correction survives subsequent status and remark writes';
+  v_directory := public.get_walkin_directory(9001);
+  select value into strict v_student from jsonb_array_elements(v_directory->'students') where (value->>'id')::bigint = 9005;
+  assert v_student->>'student_phone' = '0123456789', 'admin can search by phone';
+  assert not (v_student ? 'nric') and not (v_student ? 'monthly_fee'), 'directory does not return unrelated profile fields';
+  assert not exists(select 1 from jsonb_array_elements(v_directory->'students') where (value->>'id')::bigint = 9007), 'inactive students are not offered';
+  update public.students set status = 'Inactive' where id = 9005;
+  assert exists(select 1 from jsonb_array_elements(public.get_walkin_directory(9001)->'students') where (value->>'id')::bigint = 9005), 'recorded visitors remain available after becoming inactive';
+  update public.students set status = 'Active' where id = 9005;
+
+  insert into auth.users (id, email) values ('00000000-0000-4000-8000-000000000002', 'walkin-staff@example.test');
+  insert into public.branch_memberships (user_id, branch_id) values ('00000000-0000-4000-8000-000000000002', 1);
+  perform set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000000002","role":"authenticated"}', true);
+  set local role authenticated;
+  v_directory := public.get_walkin_directory(9001);
+  select value into strict v_student from jsonb_array_elements(v_directory->'students') where (value->>'id')::bigint = 9005;
+  assert v_student->>'student_phone' = '' and v_student->>'parent_contact' = '', 'staff lookup masks contact details';
+  assert not (v_student ? 'nric') and not (v_student ? 'monthly_fee'), 'staff lookup omits private details';
+  assert not exists(select 1 from public.students where id = 9005), 'lookup does not grant profile access';
+  assert exists(select 1 from jsonb_array_elements(v_directory->'branches') where (value->>'id')::bigint = 9002), 'staff can filter by a visitor home branch';
+  perform public.set_attendance_status(9005, 9001, '');
+  perform public.set_attendance_status(9005, 9001, 'Present');
+  perform public.set_attendance_remark(9005, 9001, 'Staff update');
+  perform public.set_attendance_trial(9005, 9001, true);
+  assert (select is_trial and remarks = 'Staff update' from public.attendance where student_id = 9005 and session_id = 9001), 'assigned staff can update visiting attendance today';
+
+  foreach v_sql in array array[
+    'select public.get_walkin_directory(9002)',
+    'select public.get_walkin_directory(9003)',
+    'select public.set_attendance_status(9005, 9002, ''Present'')',
+    'select public.set_attendance_status(9005, 9003, ''Present'')',
+    'select public.set_attendance_remark(9005, 9002, ''Denied'')',
+    'select public.set_attendance_remark(9005, 9003, ''Denied'')',
+    'select public.set_attendance_trial(9005, 9002, true)',
+    'select public.set_attendance_trial(9005, 9003, true)'
+  ] loop
+    v_denied := false;
+    begin
+      execute v_sql;
+    exception when raise_exception then
+      assert sqlerrm = 'Attendance access is limited to administrators or assigned staff for today';
+      v_denied := true;
+    end;
+    assert v_denied, 'staff cannot read or write historical or unassigned sessions';
+  end loop;
+  v_denied := false;
+  begin
+    perform public.mark_all_present(9001, array[9005]::bigint[]);
+  exception when raise_exception then
+    assert sqlerrm = 'All-present contains an ineligible student';
+    v_denied := true;
+  end;
+  assert v_denied, 'all present still rejects visiting students';
+  v_denied := false;
+  begin
+    insert into public.attendance (student_id, session_id, branch_id, class_id, attendance_date, status)
+    values (9005, 9003, 1, 9001, current_date, 'Present');
+  exception when insufficient_privilege or no_data_found then v_denied := true;
+  end;
+  assert v_denied, 'spoofing a permitted branch cannot bypass receiving-session access';
+  delete from public.attendance where student_id = 9005 and session_id = 9001;
+  assert not exists(select 1 from public.attendance where student_id = 9005 and session_id = 9001), 'assigned staff can remove today''s visitor';
+  reset role;
+  assert not has_function_privilege('anon', 'public.get_walkin_directory(bigint)', 'EXECUTE'), 'anonymous role has no directory access';
+  perform set_config('request.jwt.claims', '{"sub":"00000000-0000-4000-8000-000000000001","role":"authenticated"}', true);
+  perform public.set_attendance_status(9005, 9002, 'Present');
+  assert (select attendance_date = current_date - 1 from public.attendance where student_id = 9005 and session_id = 9002), 'admins retain historical attendance access';
+end;
+$checks$;
+$test$, 'cross-branch walk-ins preserve ownership, trial behavior, duplicate protection and session permissions');
 
 insert into public.coach_attendance (branch_id, session_id, class_id, attendance_date, coach_id, hours)
 values (1, 9001, 9001, current_date, 9002, 1.5);

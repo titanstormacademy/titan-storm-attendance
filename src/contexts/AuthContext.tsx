@@ -17,7 +17,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let active = true
 
     async function applySession(nextSession: Session | null) {
-      if (!active) return
+      // Name-based sign-in owns its intermediate anonymous session. Keep the
+      // login form mounted so it can display errors and retain the entered name.
+      if (!active || simpleLoginInProgress.current) return
       if (nextSession?.user && nextSession.user.id === profileUserId.current) {
         setSession((current) => current?.access_token === nextSession.access_token ? current : nextSession)
         return
@@ -27,7 +29,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (nextSession?.user) setLoading(true)
       setSession(nextSession)
       setProfile(null)
-      if (simpleLoginInProgress.current && nextSession?.user?.is_anonymous) return
       if (!nextSession?.user) {
         setLoading(false)
         return
@@ -62,7 +63,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async signInWithName(name, password) {
       simpleLoginInProgress.current = true
       profileUserId.current = null
-      setLoading(true)
       setProfile(null)
       try {
         const anonymous = await supabase.auth.signInAnonymously({ options: { data: { full_name: name } } })

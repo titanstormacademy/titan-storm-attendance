@@ -69,6 +69,12 @@ Configure `.env.local` with the Supabase project URL and publishable key. Never 
 
 ## Database
 
+Cross-branch walk-ins require `202612210001_cross_branch_walkins.sql` and
+`202612210002_walkin_bulk_attendance_compatibility.sql`. Add walk-in
+can filter existing students by their home branch; attendance remains attached to
+the receiving session. Reports count present, non-trial walk-ins in the month
+attended, including historical visits, without increasing enrollment-based targets.
+
 Apply the SQL files in `supabase/migrations/` in filename order. Existing installations that already ran the initial schema must also run `202607300002_legacy_parity.sql`. New accounts always start as staff. To bootstrap the first account administrator, create the account and run this once in the Supabase SQL Editor, replacing the email:
 
 ```sql

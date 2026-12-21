@@ -105,11 +105,10 @@ export function ReportsPage({ onChanged }: { branchId: number; data: BootstrapDa
       const include = (student.status === 'Active' || student.status === 'Inactive') && (rangeEnrollments.length > 0 || attendance.length > 0 || payments.length > 0)
       if (!include) return []
 
-      const covering = (classId: number, date: string) => enrollments.some((entry) => entry.class_id === classId && entry.start_date <= date && (!entry.end_date || entry.end_date >= date))
       const classes = [...new Map(rangeEnrollments.map((entry) => [entry.class_id, classById.get(entry.class_id)])).values()].filter((item): item is AcademyClass => Boolean(item)).sort((a, b) => days.indexOf(a.day_of_week) - days.indexOf(b.day_of_week) || a.label.localeCompare(b.label))
       const months = monthKeys.map((month): MonthCell => {
         const scheduled = new Set(enrollments.filter((entry) => entry.start_date.slice(0, 7) <= month && (!entry.end_date || entry.end_date.slice(0, 7) >= month)).map((entry) => entry.class_id)).size * sessionsPerClass
-        const dates = attendance.filter((record) => record.attendance_date.startsWith(month) && covering(record.class_id, record.attendance_date)).map((record) => record.attendance_date).sort()
+        const dates = attendance.filter((record) => record.attendance_date.startsWith(month)).map((record) => record.attendance_date).sort()
         const monthPayments = payments.filter((payment) => payment.fee_month.startsWith(month))
         return { month, status: cellStatus(student, enrollments, monthPayments, month, currentMonth), attended: dates.length, scheduled, dates, payments: monthPayments, remark: remarks.get(`${student.id}:${month}`) || '' }
       })

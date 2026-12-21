@@ -54,6 +54,29 @@ async function login(page: Page, admin = false) {
   await expect(page.getByText('Good morning, team').or(page.getByText('Good afternoon, team')).or(page.getByText('Good evening, team'))).toBeVisible()
 }
 
+for (const message of [
+  'Shared admin password is not configured. Use emergency account login.',
+  'Incorrect admin password',
+]) {
+  test(`admin login displays "${message}" and allows retry`, async ({ page }) => {
+    await mockBackend(page)
+    await page.route('**/rest/v1/rpc/login_with_shared_admin_password', (route) => json(route, { ok: false, error: message }))
+    await page.goto('/')
+    await page.getByLabel('Your name').fill('E2E Admin')
+    await page.getByLabel(/Password/).fill('rejected-test-password')
+    await page.getByRole('button', { name: 'Enter', exact: true }).click()
+    await expect(page.getByRole('alert')).toContainText(message)
+    await expect(page.getByLabel('Your name')).toHaveValue('E2E Admin')
+    await expect(page.getByRole('button', { name: 'Enter', exact: true })).toBeEnabled()
+    await expect(page.getByRole('heading', { name: /Good .* team/ })).toHaveCount(0)
+
+    await page.unroute('**/rest/v1/rpc/login_with_shared_admin_password')
+    await page.getByLabel(/Password/).fill('shared-admin-password')
+    await page.getByRole('button', { name: 'Enter', exact: true }).click()
+    await expect(page.getByRole('heading', { name: /Good .* team/ })).toBeVisible()
+  })
+}
+
 test('renders the existing shared-access login without horizontal overflow', async ({ page }) => {
   await mockBackend(page)
   await page.goto('/')
@@ -133,14 +156,17 @@ test('browser Back restores the previous page scroll position', async ({ page, i
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(previousScroll - 100)
 })
 
-test('browser Back restores the previous branch and its scroll position', async ({ page }) => {
+test('browser Back restores the previous branch and its scroll position', async ({ page, isMobile }) => {
   await login(page, true)
-  await page.getByRole('navigation', { name: 'Full navigation' }).getByText('Students', { exact: true }).click()
+  await page.getByRole('navigation', { name: isMobile ? 'Primary navigation' : 'Full navigation' }).getByText('Students', { exact: true }).click()
   await expect.poll(() => page.evaluate(() => (document.scrollingElement?.scrollHeight || 0) - (document.scrollingElement?.clientHeight || 0))).toBeGreaterThan(500)
   await page.evaluate(() => window.scrollTo(0, 600))
   const branch = page.getByRole('textbox', { name: 'Active branch' })
-  await branch.click()
-  await page.getByRole('option', { name: 'Second Branch' }).click()
+  // Exercise branch history without scrolling back to the header on mobile.
+  await branch.evaluate((input: HTMLInputElement) => input.focus({ preventScroll: true }))
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
   await expect(branch).toHaveValue('Second Branch')
   await page.goBack()
   await expect(page.getByRole('heading', { name: 'Students' })).toBeVisible()

@@ -3,8 +3,9 @@ import dayjs from 'dayjs'
 import { ActionIcon, Alert, Badge, Box, Button, Divider, Group, Modal, Paper, ScrollArea, Select, SimpleGrid, Stack, Text, TextInput, Title } from '@mantine/core'
 import { useDisclosure } from '@mantine/hooks'
 import { notifications } from '@mantine/notifications'
+import { useQueryClient } from '@tanstack/react-query'
 import { IconArrowLeft, IconCheck, IconChevronRight, IconSearch, IconTrash, IconUserPlus, IconUsers } from '@tabler/icons-react'
-import { ensureTodaySession, getAttendance, markAllPresent, removeAttendance, setAttendanceRemark, setAttendanceStatus, setAttendanceTrial } from '../lib/api'
+import { ensureTodaySession, getAttendance, getBootstrapData, getWalkinDirectory, markAllPresent, removeAttendance, setAttendanceRemark, setAttendanceStatus, setAttendanceTrial, type AttendanceStudent } from '../lib/api'
 import { getClassSessions } from '../lib/sessionOperations'
 import { publicImageUrl } from '../lib/supabase'
 import { EmptyState, PageHeader, PageLoader, PersonAvatar, PhotoLightbox } from '../components/ui'
@@ -15,6 +16,7 @@ import { StudentsPage } from './StudentsPage'
 const studentLevels = ['Beginner', 'Intermediate', 'Advanced'] as const
 
 export function AttendancePage({ branchId, data, isAdmin, onRegisterStudent, onChanged }: { branchId: number; data: BootstrapData; isAdmin: boolean; onRegisterStudent: () => void; onChanged: () => Promise<unknown> }) {
+  const queryClient = useQueryClient()
   const initialRoute = attendanceRoute()
   const [screen, setScreen] = useState<'hub' | 'detail'>(initialRoute.classId ? 'detail' : 'hub')
   const [mode, setMode] = useState<'today' | 'history'>(isAdmin ? initialRoute.mode : 'today')
@@ -43,20 +45,45 @@ export function AttendancePage({ branchId, data, isAdmin, onRegisterStudent, onC
   const [walkinId, setWalkinId] = useState<string | null>(null)
   const [walkinSearch, setWalkinSearch] = useState('')
   const [walkinLevel, setWalkinLevel] = useState<string>('All')
+  const [walkinBranch, setWalkinBranch] = useState(String(branchId))
+  const [directory, setDirectory] = useState<Awaited<ReturnType<typeof getWalkinDirectory>>>({ students: [], branches: [] })
   const [photoView, setPhotoView] = useState<{ src: string | null; name: string } | null>(null)
   const [detailStudent, setDetailStudent] = useState<Student | null>(null)
   const [detailRequest, setDetailRequest] = useState(0)
-  const mutationPending = bulkPending || walkinPending || pendingStudents.size > 0
+  const [detailData, setDetailData] = useState<BootstrapData | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const mutationPending = bulkPending || walkinPending || detailLoading || pendingStudents.size > 0
   const remarksDirty = Object.entries(remarkDrafts).some(([studentId, value]) => value !== (records.find((record) => record.student_id === Number(studentId))?.remarks || ''))
   const { confirmDiscard } = useNavigationGuard('attendance-writes', { dirty: remarksDirty, pending: mutationPending })
 
-  function openStudentDetails(student: Student) {
+  async function openStudentDetails(student: AttendanceStudent) {
+    if (detailLoading) return
     if (isAdmin) {
-      setDetailStudent(student)
-      setDetailRequest((current) => current + 1)
+      setDetailLoading(true)
+      try {
+        const homeData = student.branch_id === branchId ? data : await getBootstrapData(student.branch_id, true)
+        const profile = homeData.students.find((item) => item.id === student.id)
+        if (!profile) throw new Error('Student profile could not be found')
+        setDetailData(student.branch_id === branchId ? null : homeData)
+        setDetailStudent(profile)
+        setDetailRequest((current) => current + 1)
+      } catch (error) {
+        notifications.show({ color: 'red', message: errorMessage(error) })
+      } finally {
+        setDetailLoading(false)
+      }
     } else {
       setPhotoView({ src: publicImageUrl('student-photos', student.photo_path), name: student.name })
     }
+  }
+
+  async function refreshStudentDetails() {
+    if (detailStudent && detailStudent.branch_id !== branchId) {
+      setDetailData(await getBootstrapData(detailStudent.branch_id, true))
+      await queryClient.invalidateQueries({ queryKey: ['bootstrap', detailStudent.branch_id] })
+    }
+    if (session) setDirectory(await getWalkinDirectory(session.id))
+    await onChanged()
   }
 
   const todayName = dayjs().format('dddd')
@@ -72,8 +99,9 @@ export function AttendancePage({ branchId, data, isAdmin, onRegisterStudent, onC
   const markAllEligible = allEnrolled.filter((student) => student.status !== 'Inactive')
   const visibleEnrolled = allEnrolled.filter((student) => student.name.toLowerCase().includes(search.toLowerCase()) && (level === 'All' || student.level === level))
   const recordedStudentIds = new Set(records.map((record) => record.student_id))
-  const walkins = data.students.filter((student) => !effectiveEnrollmentIds.has(student.id) && recordedStudentIds.has(student.id))
-  const possibleWalkins = data.students.filter((student) => !effectiveEnrollmentIds.has(student.id) && !recordedStudentIds.has(student.id) && student.status !== 'Inactive')
+  const attendanceStudents = [...new Map([...directory.students, ...data.students].map((student) => [student.id, student])).values()]
+  const walkins = attendanceStudents.filter((student) => !effectiveEnrollmentIds.has(student.id) && recordedStudentIds.has(student.id))
+  const possibleWalkins = attendanceStudents.filter((student) => student.branch_id === Number(walkinBranch) && !effectiveEnrollmentIds.has(student.id) && !recordedStudentIds.has(student.id) && student.status !== 'Inactive')
   const filteredWalkins = possibleWalkins.filter((student) => {
     const needle = walkinSearch.trim().toLowerCase()
     return (!needle || [student.name, student.student_phone, student.parent_contact].some((value) => value?.toLowerCase().includes(needle)))
@@ -83,7 +111,7 @@ export function AttendancePage({ branchId, data, isAdmin, onRegisterStudent, onC
   const trialCount = present.filter((record) => record.is_trial && !effectiveEnrollmentIds.has(record.student_id)).length
   const countedAttendance = present.length - trialCount
   const presentByLevel = present.reduce<Record<string, number>>((counts, record) => {
-    const studentLevel = data.students.find((student) => student.id === record.student_id)?.level || 'Other'
+    const studentLevel = attendanceStudents.find((student) => student.id === record.student_id)?.level || 'Other'
     counts[studentLevel] = (counts[studentLevel] || 0) + 1
     return counts
   }, {})
@@ -153,8 +181,11 @@ export function AttendancePage({ branchId, data, isAdmin, onRegisterStudent, onC
       setSessions(list)
       setSession(selected)
       if (!selected) { setRecords([]); return }
-      const nextRecords = await getAttendance(selected.id)
-      if (active && requestId === sessionRequest.current) setRecords(nextRecords)
+      const [nextRecords, nextDirectory] = await Promise.all([getAttendance(selected.id), getWalkinDirectory(selected.id)])
+      if (active && requestId === sessionRequest.current) {
+        setRecords(nextRecords)
+        setDirectory(nextDirectory)
+      }
     }).catch((error) => { if (active && requestId === sessionRequest.current) setLoadError(errorMessage(error)) }).finally(() => { if (active && requestId === sessionRequest.current) setLoading(false) })
     return () => { active = false }
   }, [academyClass, mode, reloadRequest, screen])
@@ -175,6 +206,7 @@ export function AttendancePage({ branchId, data, isAdmin, onRegisterStudent, onC
 
   function openWalkinPicker() {
     setWalkinId(null)
+    setWalkinBranch(String(branchId))
     setWalkinSearch('')
     setWalkinLevel('All')
     walkinModal.open()
@@ -201,8 +233,13 @@ export function AttendancePage({ branchId, data, isAdmin, onRegisterStudent, onC
     setLoadError('')
     setLoading(true)
     try {
-      const nextRecords = next ? await getAttendance(next.id) : []
-      if (requestId === sessionRequest.current) setRecords(nextRecords)
+      const [nextRecords, nextDirectory] = next
+        ? await Promise.all([getAttendance(next.id), getWalkinDirectory(next.id)])
+        : [[], { students: [], branches: [] }]
+      if (requestId === sessionRequest.current) {
+        setRecords(nextRecords)
+        setDirectory(nextDirectory)
+      }
     } catch (error) {
       if (requestId === sessionRequest.current) setLoadError(errorMessage(error))
     } finally {
@@ -210,7 +247,7 @@ export function AttendancePage({ branchId, data, isAdmin, onRegisterStudent, onC
     }
   }
 
-  async function toggle(student: Student) {
+  async function toggle(student: AttendanceStudent) {
     if (!session || !academyClass || bulkPending) return
     const sessionId = session.id
     const key = `${sessionId}:${student.id}`
@@ -230,7 +267,7 @@ export function AttendancePage({ branchId, data, isAdmin, onRegisterStudent, onC
     }
   }
 
-  async function updateRemark(student: Student, remarks: string) {
+  async function updateRemark(student: AttendanceStudent, remarks: string) {
     if (!session) return
     const sessionId = session.id
     if (remarks === (records.find((record) => record.student_id === student.id)?.remarks || '')) {
@@ -255,7 +292,7 @@ export function AttendancePage({ branchId, data, isAdmin, onRegisterStudent, onC
     }
   }
 
-  async function updateTrial(student: Student, isTrial: boolean) {
+  async function updateTrial(student: AttendanceStudent, isTrial: boolean) {
     if (!session) return
     const sessionId = session.id
     const key = `${sessionId}:${student.id}`
@@ -355,12 +392,14 @@ export function AttendancePage({ branchId, data, isAdmin, onRegisterStudent, onC
         </Box>
       </Stack> : <EmptyState title="No sessions recorded" message={mode === 'history' ? `No sessions in ${dayjs(`${historyMonth}-01`).format('MMMM YYYY')}. Choose another month to review attendance.` : 'Create or generate a session from Classes, then return here.'} icon={IconUsers} />}
 
-      <Modal opened={walkinOpened} onClose={walkinModal.close} title="Add walk-in" size="md" centered><Stack gap="sm"><TextInput aria-label="Search walk-in students" leftSection={<IconSearch size={17} />} placeholder="Search by name or phone…" value={walkinSearch} onChange={(event) => setWalkinSearch(event.currentTarget.value)} /><Box className="walkin-level-filters">{['All', 'Beginner', 'Intermediate', 'Advanced'].map((item) => <button type="button" key={item} className={walkinLevel === item ? 'active' : ''} onClick={() => setWalkinLevel(item)}>{item}</button>)}</Box><ScrollArea h={310} type="auto" offsetScrollbars><Stack gap={4} pr="xs">{filteredWalkins.length ? filteredWalkins.map((student) => {
+      <Modal opened={walkinOpened} onClose={walkinModal.close} title="Add walk-in" size="md" centered styles={{ content: { maxWidth: '100%' } }}><Stack gap="sm">
+        <Select label="Student branch" value={walkinBranch} data={directory.branches.map((branch) => ({ value: String(branch.id), label: branch.name }))} searchable allowDeselect={false} comboboxProps={{ zIndex: 600 }} disabled={walkinPending} onChange={(value) => { if (value) { setWalkinBranch(value); setWalkinId(null) } }} />
+        <TextInput aria-label="Search walk-in students" leftSection={<IconSearch size={17} />} placeholder="Search by name or phone…" value={walkinSearch} onChange={(event) => setWalkinSearch(event.currentTarget.value)} /><Box className="walkin-level-filters">{['All', 'Beginner', 'Intermediate', 'Advanced'].map((item) => <button type="button" key={item} className={walkinLevel === item ? 'active' : ''} onClick={() => setWalkinLevel(item)}>{item}</button>)}</Box><ScrollArea h={310} type="auto" offsetScrollbars><Stack gap={4} pr="xs">{filteredWalkins.length ? filteredWalkins.map((student) => {
         const selected = walkinId === String(student.id)
         return <button type="button" key={student.id} className={`walkin-student-option ${selected ? 'selected' : ''}`} aria-pressed={selected} onClick={() => setWalkinId(String(student.id))}><PersonAvatar name={student.name} src={publicImageUrl('student-photos', student.photo_path)} size={46} /><Box flex={1} ta="left" style={{ minWidth: 0 }}><Text fw={700} size="sm" truncate>{student.name}</Text><Text size="xs" c="dimmed" truncate>{student.level || student.status}{student.student_phone ? ` · ${student.student_phone}` : ''}</Text></Box><Badge color={student.status === 'Trial' ? 'orange' : 'green'} variant="light">{student.status}</Badge></button>
       }) : <Text c="dimmed" size="sm" ta="center" py="xl">No students match this search and level.</Text>}</Stack></ScrollArea><Button onClick={addWalkin} disabled={!walkinId || walkinPending} loading={walkinPending}>Add selected student</Button><Divider label="Student not listed?" /><Paper className="walkin-registration-handoff" p="md" radius="md" withBorder><Text fw={700}>Register a complete student profile</Text><Text size="sm" c="dimmed" mt={3}>Collect photo, identity, contacts, guardian details, school, level, monthly fee, and optional class enrollment. After saving, return here and select the student.</Text><Button mt="md" fullWidth variant="light" leftSection={<IconUserPlus size={16} />} onClick={() => { walkinModal.close(); onRegisterStudent() }}>Open student registration</Button></Paper><Button variant="default" onClick={walkinModal.close}>Cancel</Button></Stack></Modal>
       <PhotoLightbox src={photoView?.src || null} name={photoView?.name || 'Student photo'} opened={Boolean(photoView)} onClose={() => setPhotoView(null)} />
-      {isAdmin && <StudentsPage branchId={branchId} data={data} isAdmin dialogOnly dialogStudent={detailStudent} dialogRequest={detailRequest} onDialogClose={() => setDetailStudent(null)} onChanged={onChanged} />}
+      {isAdmin && <StudentsPage key={detailStudent?.branch_id || branchId} branchId={detailStudent?.branch_id || branchId} data={detailData || data} isAdmin dialogOnly dialogStudent={detailStudent} dialogRequest={detailRequest} onDialogClose={() => setDetailStudent(null)} onChanged={refreshStudentDetails} />}
     </>
   )
 }
@@ -378,7 +417,7 @@ function AttendanceClassCard({ item, enrolled, action, onClick }: { item: Academ
   return <Paper component="button" type="button" className="attendance-class-card" p="md" radius="lg" withBorder onClick={onClick}><Box><Text fw={800}>{item.label}</Text><Text c="dimmed" size="sm" mt={3}>{item.day_of_week} · {formatTime(item.start_time)} – {formatTime(item.end_time)}</Text></Box><Box ta="right"><Text className="attendance-card-action">{action} <IconChevronRight size={14} /></Text><Text c="dimmed" size="xs">{enrolled} enrolled</Text></Box></Paper>
 }
 
-function AttendanceStudentCard({ student, present, remarks, isTrial, disabled, onToggle, onTrial, onRemarkChange, onRemark, onPhoto, onDelete }: { student: Student; present: boolean; remarks: string; isTrial: boolean; disabled: boolean; onToggle: () => void; onTrial?: (checked: boolean) => void; onRemarkChange: (value: string) => void; onRemark: (value: string) => void; onPhoto: () => void; onDelete?: () => void }) {
+function AttendanceStudentCard({ student, present, remarks, isTrial, disabled, onToggle, onTrial, onRemarkChange, onRemark, onPhoto, onDelete }: { student: AttendanceStudent; present: boolean; remarks: string; isTrial: boolean; disabled: boolean; onToggle: () => void; onTrial?: (checked: boolean) => void; onRemarkChange: (value: string) => void; onRemark: (value: string) => void; onPhoto: () => void; onDelete?: () => void }) {
   return <Paper className={`attendance-student-card ${present ? 'present' : ''} ${isTrial ? 'trial' : ''}`} p="md" radius="lg" withBorder><Group wrap="nowrap"><PersonAvatar name={student.name} src={publicImageUrl('student-photos', student.photo_path)} size={64} onClick={onPhoto} /><Box flex={1} style={{ minWidth: 0 }}><Text fw={750} truncate>{student.name}</Text><Text size="xs" c="dimmed">{student.status}</Text></Box><Button className="attendance-present-button" aria-pressed={present} aria-label={`Mark ${student.name} ${present ? 'not present' : 'present'}`} color={present ? 'green' : 'gray'} variant={present ? 'filled' : 'default'} disabled={disabled} loading={disabled} onClick={onToggle}>{present ? 'Present ✓' : 'Mark present'}</Button>{onDelete && <ActionIcon aria-label={`Remove ${student.name}`} color="red" variant="subtle" disabled={disabled} onClick={onDelete}><IconTrash size={17} /></ActionIcon>}</Group>{present && onTrial && <Button className="attendance-trial-toggle" mt="sm" size="xs" color="orange" variant={isTrial ? 'filled' : 'light'} aria-pressed={isTrial} aria-label={`${isTrial ? 'Remove trial tag from' : 'Mark'} ${student.name}${isTrial ? '' : ' as a trial session'}`} title="Trial sessions are excluded from counted attendance" disabled={disabled} onClick={() => onTrial(!isTrial)}>{isTrial ? 'Trial session ✓' : 'Mark trial'}</Button>}<TextInput aria-label={`Remarks for ${student.name}`} value={remarks} disabled={disabled} onChange={(event) => onRemarkChange(event.currentTarget.value)} onBlur={(event) => onRemark(event.currentTarget.value)} placeholder="Remarks (optional)" mt="sm" /></Paper>
 }
 
