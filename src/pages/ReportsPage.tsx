@@ -3,19 +3,26 @@ import dayjs from 'dayjs'
 import { Alert, Badge, Box, Button, Collapse, Group, NumberInput, Paper, Popover, Select, SimpleGrid, Skeleton, Stack, Table, Text, TextInput, Textarea, UnstyledButton } from '@mantine/core'
 import { useMediaQuery } from '@mantine/hooks'
 import { notifications } from '@mantine/notifications'
+import { useQueryClient } from '@tanstack/react-query'
 import { IconCheck, IconClipboard, IconNote, IconPlus, IconSearch, IconUsers } from '@tabler/icons-react'
-import { getReportLedger, recordStudentPayment, saveMonthRemark } from '../lib/api'
+import { recordStudentPayment, saveMonthRemark } from '../lib/api'
+import { getReportsData, reportBranchData } from '../lib/reportData'
 import { findDuplicateReference } from '../lib/paymentOperations'
 import { publicImageUrl } from '../lib/supabase'
 import { EmptyState, PageHeader, PersonAvatar, ResponsiveModal } from '../components/ui'
 import { StudentsPage } from './StudentsPage'
 import type { AcademyClass, BootstrapData, Enrollment, Payment, PaymentMethod, PaymentStatus, Student } from '../types/models'
 
-type Ledger = Awaited<ReturnType<typeof getReportLedger>>
+type ReportData = Awaited<ReturnType<typeof getReportsData>>
+type Ledger = ReportData['ledger']
 type CellStatus = 'paid' | 'partial' | 'unpaid' | 'outstanding' | 'not-enrolled' | 'not-due'
 type MonthCell = { month: string; status: CellStatus; attended: number; scheduled: number; dates: string[]; payments: Payment[]; remark: string }
-type ClassSummary = { label: string; students: number; months: Array<{ month: string; paid: number; total: number }> }
-type LedgerRow = { student: Student; classLabel: string; dayOrder: number; age: number | null; attended: number; scheduled: number; months: MonthCell[] }
+type FollowUpStatus = 'partial' | 'unpaid' | 'outstanding'
+type MonthSummary = { month: string; paid: number; total: number; amount: number; partial: number; unpaid: number; outstanding: number; notDue: number }
+type ClassSummary = { label: string; branchId?: number; students: number; months: MonthSummary[] }
+type LedgerRow = { student: Student; branchLabel?: string; classLabel: string; dayOrder: number; age: number | null; attended: number; scheduled: number; months: MonthCell[] }
+const emptyData: BootstrapData = { students: [], coaches: [], classes: [], sessions: [], enrollments: [], payments: [] }
+const amountExplanation = 'Amounts follow fee-month records, not the date received. Multi-month payments store the full amount in the latest fee month; earlier months may be Paid with RM0.'
 
 const methods: PaymentMethod[] = ['Cash', 'Bank Transfer', "Touch 'n Go eWallet", 'Online', 'Others']
 const statuses: PaymentStatus[] = ['Paid', 'Partial', 'Unpaid']
@@ -31,11 +38,18 @@ const popoverMiddlewares = {
   size: { padding: 12, apply: ({ availableHeight, elements }: { availableHeight: number; elements: { floating: HTMLElement } }) => { elements.floating.style.maxHeight = `${Math.max(240, Math.min(availableHeight, 640))}px` } },
 }
 const chipTones = ['amber', 'pink', 'violet', 'blue', 'green', 'orange', 'slate']
+const branchCardColors = ['blue', 'violet', 'teal', 'grape', 'indigo', 'cyan']
 
-export function ReportsPage({ branchId, data, onChanged }: { branchId: number; data: BootstrapData; onChanged: () => Promise<unknown> }) {
+export function ReportsPage({ onChanged }: { branchId: number; data: BootstrapData; onChanged: () => Promise<unknown> }) {
+  const queryClient = useQueryClient()
   const [year, setYear] = useState(dayjs().format('YYYY'))
   const [period, setPeriod] = useState<ReportPeriod>('year')
   const [ledger, setLedger] = useState<Ledger | null>(null)
+  const [report, setReport] = useState<ReportData | null>(null)
+  const data = report?.data || emptyData
+  const [branchFilter, setBranchFilter] = useState<string | null>(null)
+  const [overviewMonth, setOverviewMonth] = useState(dayjs().format('YYYY-MM'))
+  const [followUp, setFollowUp] = useState<{ month: string; status?: FollowUpStatus } | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
   const [reloadRequest, setReloadRequest] = useState(0)
@@ -58,17 +72,22 @@ export function ReportsPage({ branchId, data, onChanged }: { branchId: number; d
   const periodLabel = period === 'year' ? year : `${dayjs(rangeStart).format('MMM YYYY')} – ${dayjs(rangeEnd).format('MMM YYYY')}`
   const monthHeader = (month: string) => dayjs(`${month}-01`).format(spansYears ? 'MMM YY' : 'MMM')
   const years = Array.from({ length: 8 }, (_, index) => String(dayjs().year() - index))
+  const selectedMonth = monthKeys.includes(overviewMonth) ? overviewMonth : monthKeys.at(-1)!
+  const branchName = (id: number) => report?.branches.find((branch) => branch.id === id)?.name || `Branch ${id}`
+  const scopeLabel = branchFilter ? branchName(Number(branchFilter)) : 'All branches'
 
   useEffect(() => {
     let alive = true
     setLoading(true)
     setLoadError('')
-    getReportLedger(branchId, rangeStart, rangeEnd)
-      .then((next) => { if (alive) setLedger(next) })
-      .catch((error) => { if (alive) { setLedger(null); setLoadError(errorMessage(error)) } })
+    setLedger(null)
+    setReport(null)
+    getReportsData(rangeStart, rangeEnd)
+      .then((next) => { if (alive) { setReport(next); setLedger(next.ledger) } })
+      .catch((error) => { if (alive) setLoadError(errorMessage(error)) })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [branchId, rangeEnd, rangeStart, reloadRequest])
+  }, [rangeEnd, rangeStart, reloadRequest])
 
   const rows = useMemo(() => {
     if (!ledger) return []
@@ -83,7 +102,7 @@ export function ReportsPage({ branchId, data, onChanged }: { branchId: number; d
       const rangeEnrollments = enrollments.filter((entry) => entry.start_date <= rangeEnd && (!entry.end_date || entry.end_date >= rangeStart))
       const attendance = attendanceByStudent.get(student.id) || []
       const payments = rangePayments.filter((payment) => payment.student_id === student.id)
-      const include = student.status === 'Active' ? rangeEnrollments.length > 0 : student.status === 'Inactive' && (rangeEnrollments.length > 0 || attendance.length > 0 || payments.length > 0)
+      const include = (student.status === 'Active' || student.status === 'Inactive') && (rangeEnrollments.length > 0 || attendance.length > 0 || payments.length > 0)
       if (!include) return []
 
       const covering = (classId: number, date: string) => enrollments.some((entry) => entry.class_id === classId && entry.start_date <= date && (!entry.end_date || entry.end_date >= date))
@@ -97,6 +116,7 @@ export function ReportsPage({ branchId, data, onChanged }: { branchId: number; d
       const counted = months.filter((cell) => cell.month <= currentMonth)
       return [{
         student,
+        branchLabel: branchFilter ? undefined : report?.branches.find((branch) => branch.id === student.branch_id)?.name || `Branch ${student.branch_id}`,
         classLabel: classes.map((item) => item.short_label?.trim() || item.day_of_week.slice(0, 3)).join(' & ') || '—',
         dayOrder: classes.length ? days.indexOf(classes[0].day_of_week) * 10 + classes.length : 99,
         age: student.date_of_birth ? dayjs().diff(dayjs(student.date_of_birth), 'year') : student.age ?? null,
@@ -105,25 +125,38 @@ export function ReportsPage({ branchId, data, onChanged }: { branchId: number; d
         months,
       }]
     }).sort((a, b) => a.dayOrder - b.dayOrder || a.classLabel.localeCompare(b.classLabel) || a.student.name.localeCompare(b.student.name))
-  }, [currentMonth, data.classes, data.enrollments, data.payments, data.students, ledger, monthKeys, rangeEnd, rangeStart])
+  }, [branchFilter, currentMonth, data.classes, data.enrollments, data.payments, data.students, ledger, monthKeys, rangeEnd, rangeStart, report?.branches])
 
-  const classOptions = useMemo(() => [...new Set(rows.map((row) => row.classLabel))], [rows])
+  const branchRows = rows.filter((row) => !branchFilter || row.student.branch_id === Number(branchFilter))
+  const classOptions = [...new Map(branchRows.map((row) => {
+    const value = classFilterKey(row.student.branch_id, row.classLabel)
+    return [value, { value, label: `${row.classLabel} · ${branchName(row.student.branch_id)}` }]
+  })).values()]
+  const classScopeLabel = classOptions.find((option) => option.value === classFilter)?.label || 'All classes'
   const needle = search.trim().toLowerCase()
-  const visibleRows = rows.filter((row) => (!classFilter || row.classLabel === classFilter) && (!needle || row.student.name.toLowerCase().includes(needle)))
+  const visibleRows = branchRows.filter((row) => (!classFilter || classFilterKey(row.student.branch_id, row.classLabel) === classFilter) && (!needle || row.student.name.toLowerCase().includes(needle)) && (!followUp || row.months.some((cell) => cell.month === followUp.month && (followUp.status ? cell.status === followUp.status : needsFollowUp(cell.status)))))
   const summaryRows = useMemo(() => {
-    const scoped = rows.filter((row) => !classFilter || row.classLabel === classFilter)
-    const summarize = (label: string, list: LedgerRow[]): ClassSummary => ({
+    const scoped = rows.filter((row) => (!branchFilter || row.student.branch_id === Number(branchFilter)) && (!classFilter || classFilterKey(row.student.branch_id, row.classLabel) === classFilter))
+    const summarize = (label: string, list: LedgerRow[], branchId?: number): ClassSummary => ({
       label,
+      branchId,
       students: list.length,
       months: monthKeys.map((month, index) => {
         const enrolled = list.map((row) => row.months[index]).filter((cell) => cell.status !== 'not-enrolled')
-        return { month, paid: enrolled.filter((cell) => cell.status === 'paid').length, total: enrolled.length }
+        return {
+          month, paid: enrolled.filter((cell) => cell.status === 'paid').length, total: enrolled.length,
+          amount: enrolled.reduce((sum, cell) => sum + recordedAmount(cell.payments), 0),
+          partial: enrolled.filter((cell) => cell.status === 'partial').length,
+          unpaid: enrolled.filter((cell) => cell.status === 'unpaid').length,
+          outstanding: enrolled.filter((cell) => cell.status === 'outstanding').length,
+          notDue: enrolled.filter((cell) => cell.status === 'not-due').length,
+        }
       }),
     })
     const groups = [...new Set(scoped.map((row) => row.classLabel))].map((label) => summarize(label, scoped.filter((row) => row.classLabel === label)))
-    return { total: groups.length > 1 ? summarize('All classes', scoped) : groups[0], classes: groups.length > 1 ? groups : [] }
-  }, [classFilter, monthKeys, rows])
-  const hasBreakdown = summaryRows.classes.length > 0
+    const branches = (report?.branches || []).filter((branch) => !branchFilter || branch.id === Number(branchFilter)).map((branch) => summarize(branch.name, scoped.filter((row) => row.student.branch_id === branch.id), branch.id))
+    return { total: summarize(branchFilter ? 'All classes' : 'All branches', scoped), classes: groups, branches }
+  }, [branchFilter, classFilter, monthKeys, report?.branches, rows])
   const activeRow = active ? rows.find((row) => row.student.id === active.studentId) : undefined
   const activeCell = activeRow?.months.find((cell) => cell.month === active?.month)
 
@@ -139,15 +172,40 @@ export function ReportsPage({ branchId, data, onChanged }: { branchId: number; d
   }
 
   function updateRemark(studentId: number, month: string, remark: string) {
+    const branchId = data.students.find((student) => student.id === studentId)!.branch_id
     setLedger((current) => current && { ...current, remarks: [...current.remarks.filter((item) => !(item.student_id === studentId && item.month.startsWith(month))), ...(remark ? [{ id: 0, branch_id: branchId, student_id: studentId, month: `${month}-01`, remark }] : [])] })
   }
 
+  function selectBranch(value: string | null) {
+    setBranchFilter(value)
+    setClassFilter(null)
+    setFollowUp(null)
+    setActive(null)
+    setActiveSummaryMonth(null)
+  }
+
+  function showFollowUp(month: string, status?: FollowUpStatus, branchId?: number) {
+    if (branchId != null) setBranchFilter(String(branchId))
+    setSearch('')
+    setFollowUp({ month, status })
+    setOverviewMonth(month)
+    setActive(null)
+    setActiveSummaryMonth(null)
+  }
+
+  async function refreshReport(affectedBranchId: number) {
+    // A report can edit another branch while the app still has its previous data cached.
+    await queryClient.invalidateQueries({ queryKey: ['bootstrap', affectedBranchId], refetchType: 'none' })
+    try { await onChanged() } finally { setReloadRequest((current) => current + 1) }
+  }
+
   async function copyReport() {
-    const heading = ['No.', 'Class', 'Student', 'Attendance', ...monthKeys.map(monthHeader)]
-    const summary = (summaryRows.total ? [summaryRows.total, ...summaryRows.classes] : []).map((item) => ['', item.label, 'Paid students', `${item.students} students`, ...item.months.map((cell) => cell.total ? `${cell.paid}/${cell.total}` : '')])
-    const body = visibleRows.map((row, index) => [index + 1, row.classLabel, row.student.name, `${row.attended}/${row.scheduled}`, ...row.months.map((cell) => [statusLabels[cell.status], attendanceText(cell, currentMonth), cell.remark].filter(Boolean).join(' · '))])
+    const heading = ['No.', 'Branch', 'Class', 'Student', 'Attendance', ...monthKeys.map(monthHeader)]
+    const summary = [summaryRows.total, ...(branchFilter ? summaryRows.classes : summaryRows.branches)].map((item) => ['', branchFilter ? scopeLabel : item.label, branchFilter ? item.label : 'All classes', 'Summary', `${item.students} students`, ...item.months.map((cell) => `Paid ${cell.paid}/${cell.total} · Recorded RM ${money(cell.amount)} · Partial ${cell.partial} · Unpaid ${cell.unpaid} · No payment record ${cell.outstanding} · Not due ${cell.notDue}`)])
+    const body = visibleRows.map((row, index) => [index + 1, branchName(row.student.branch_id), row.classLabel, row.student.name, `${row.attended}/${row.scheduled}`, ...row.months.map((cell) => [statusLabels[cell.status], attendanceText(cell, currentMonth), `Recorded RM ${money(recordedAmount(cell.payments))}`, cell.remark].filter(Boolean).join(' · '))])
+    const scope = [`${periodLabel} · ${scopeLabel} · ${classScopeLabel}`, `Student search: ${search || 'None'} · Follow-up: ${followUp ? `${followUp.month} / ${followUp.status ? statusLabels[followUp.status] : 'All incomplete payments'}` : 'None'}`, 'Summary totals follow branch and class filters; student rows also follow search and follow-up filters.', amountExplanation]
     try {
-      await navigator.clipboard.writeText([heading, ...summary, ...body].map((cells) => cells.map((cell) => String(cell).replace(/\t|\r?\n/g, ' ')).join('\t')).join('\n'))
+      await navigator.clipboard.writeText([...scope.map((line) => [line]), heading, ...summary, ...body].map((cells) => cells.map((cell) => String(cell).replace(/\t|\r?\n/g, ' ')).join('\t')).join('\n'))
       notifications.show({ color: 'green', message: `${periodLabel} ledger copied` })
     } catch {
       notifications.show({ color: 'red', message: 'Clipboard access was not available' })
@@ -156,26 +214,65 @@ export function ReportsPage({ branchId, data, onChanged }: { branchId: number; d
 
   function openSummary(month: string) {
     setActive(null)
+    setOverviewMonth(month)
     setActiveSummaryMonth((current) => current === month ? null : month)
   }
 
-  const breakdown = activeSummaryMonth && summaryRows.total ? <SummaryBreakdown month={activeSummaryMonth} currentMonth={currentMonth} total={summaryRows.total} classes={summaryRows.classes} /> : null
+  const breakdown = activeSummaryMonth && ledger ? <SummaryBreakdown month={activeSummaryMonth} scopeLabel={scopeLabel} total={summaryRows.total} groups={branchFilter ? summaryRows.classes : summaryRows.branches} byBranch={!branchFilter} onBranch={(id) => { selectBranch(String(id)); setActiveSummaryMonth(activeSummaryMonth) }} onFollowUp={(status, branchId, classLabel) => { if (classLabel && branchFilter) setClassFilter(classFilterKey(Number(branchFilter), classLabel)); showFollowUp(activeSummaryMonth, status, branchId) }} /> : null
 
-  const panel = activeRow && activeCell ? <MonthPanel key={`${activeRow.student.id}:${activeCell.month}`} branchId={branchId} data={data} row={activeRow} cell={activeCell} currentMonth={currentMonth} portalDropdowns={Boolean(isMobile)} onRemarkSaved={updateRemark} onPaymentSaved={async () => { setActive(null); try { await onChanged() } catch (error) { notifications.show({ color: 'orange', title: 'Payment saved, refresh failed', message: errorMessage(error) }) } }} /> : null
+  const panel = activeRow && activeCell ? <MonthPanel key={`${activeRow.student.id}:${activeCell.month}`} branchId={activeRow.student.branch_id} data={reportBranchData(data, activeRow.student.branch_id)} row={activeRow} cell={activeCell} currentMonth={currentMonth} portalDropdowns={Boolean(isMobile)} onRemarkSaved={updateRemark} onPaymentSaved={async () => { setActive(null); try { await refreshReport(activeRow.student.branch_id) } catch (error) { notifications.show({ color: 'orange', title: 'Payment saved, refresh failed', message: errorMessage(error) }) } }} /> : null
 
   return <>
-    <PageHeader title="Reports" description="Attendance and fee ledger for every student" action={<Group gap="xs"><Select aria-label="Report period" value={period} onChange={(value) => { setPeriod((value as ReportPeriod) || 'year'); setActive(null) }} data={periodOptions} allowDeselect={false} w={130} />{period === 'year' && <Select aria-label="Report year" value={year} onChange={(value) => { setYear(value || dayjs().format('YYYY')); setActive(null) }} data={years} allowDeselect={false} w={100} />}<Button variant="light" leftSection={<IconClipboard size={17} />} onClick={copyReport} disabled={!visibleRows.length}>Copy</Button></Group>} />
+    <PageHeader title="Reports" description="Attendance and fee ledger across all branches" action={<Group gap="xs"><Select aria-label="Report period" value={period} onChange={(value) => { setPeriod((value as ReportPeriod) || 'year'); setActive(null); setActiveSummaryMonth(null); setFollowUp(null) }} data={periodOptions} allowDeselect={false} w={130} />{period === 'year' && <Select aria-label="Report year" value={year} onChange={(value) => { setYear(value || dayjs().format('YYYY')); setActive(null); setActiveSummaryMonth(null); setFollowUp(null) }} data={years} allowDeselect={false} w={100} />}<Button variant="light" leftSection={<IconClipboard size={17} />} onClick={copyReport} disabled={!ledger || !rows.length}>Copy</Button></Group>} />
+
+    <Group mb="md" align="flex-end">
+      <Select label="Report branch" aria-label="Filter reports by branch" searchable allowDeselect={false} value={branchFilter || 'all'} onChange={(value) => selectBranch(value === 'all' ? null : value)} data={[{ value: 'all', label: 'All branches' }, ...(report?.branches || []).map((branch) => ({ value: String(branch.id), label: branch.name }))]} w={300} maw="100%" disabled={!ledger} />
+      <Text size="xs" c="dimmed">This filter applies only to Reports.</Text>
+    </Group>
+    {ledger && <Paper p="md" mb="lg" radius="lg" withBorder className="report-overview">
+      <Group justify="space-between" align="flex-start">
+        <Box><Text fw={800} size="lg">Monthly payment overview</Text><Text size="sm" c="dimmed">{scopeLabel} · {classScopeLabel}</Text></Box>
+        <Select aria-label="Payment overview month" value={selectedMonth} onChange={(value) => { if (value) { setOverviewMonth(value); setFollowUp(null) } }} data={monthKeys.map((month) => ({ value: month, label: dayjs(`${month}-01`).format('MMMM YYYY') }))} allowDeselect={false} w={180} maw="100%" />
+      </Group>
+      <Text size="xs" c="dimmed" mt="xs">{amountExplanation}</Text>
+      <Text size="xs" c="dimmed" mt={4}>Totals follow branch and class filters. Student search and follow-up filters only narrow the ledger.</Text>
+      <Box mt="md">
+        <PaymentSummary cell={summaryRows.total.months.find((cell) => cell.month === selectedMonth)!} onFollowUp={(status) => showFollowUp(selectedMonth, status)} />
+      </Box>
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm" mt="md" aria-label="Branch payment comparison">
+        {summaryRows.branches.map((branch) => {
+          const cell = branch.months.find((item) => item.month === selectedMonth)!
+          const incomplete = cell.partial + cell.unpaid + cell.outstanding
+          const color = branchCardColors[(report?.branches.findIndex((item) => item.id === branch.branchId) ?? 0) % branchCardColors.length]
+          return <Paper key={branch.branchId} p="md" radius="md" withBorder style={{ backgroundColor: `var(--mantine-color-${color}-light)`, borderColor: `var(--mantine-color-${color}-light-hover)` }}>
+            <Stack gap="xs" h="100%" align="flex-start">
+              <UnstyledButton onClick={() => selectBranch(String(branch.branchId))} c={`light-dark(var(--mantine-color-${color}-8), var(--mantine-color-${color}-2))`} maw="100%"><Text fw={700} size="sm">{branch.label}</Text></UnstyledButton>
+              <Text fw={800} size="lg">RM {money(cell.amount)}</Text>
+              <Text size="sm">{cell.paid}/{cell.total} students paid</Text>
+              <Group gap={6} wrap="wrap">
+                <Badge size="sm" radius="sm" variant="light" color={cell.partial ? 'orange' : 'gray'} tt="none">Partial: {cell.partial}</Badge>
+                <Badge size="sm" radius="sm" variant="light" color={cell.unpaid ? 'red' : 'gray'} tt="none">Unpaid: {cell.unpaid}</Badge>
+                <Badge size="sm" radius="sm" variant="light" color={cell.outstanding ? 'pink' : 'gray'} tt="none">No record: {cell.outstanding}</Badge>
+                {cell.notDue > 0 && <Badge size="sm" radius="sm" variant="light" color="gray" tt="none">Not due: {cell.notDue}</Badge>}
+              </Group>
+              {incomplete > 0 && <Button size="compact-xs" variant="light" mt="auto" onClick={() => showFollowUp(selectedMonth, undefined, branch.branchId)} aria-label={`View ${branch.label} payment follow-up`}>{incomplete} need follow-up</Button>}
+            </Stack>
+          </Paper>
+        })}
+      </SimpleGrid>
+    </Paper>}
 
     <Paper radius="lg" withBorder className="ledger-card">
       <Box p="lg" pb="md">
         <Group justify="space-between" align="flex-start" wrap="nowrap">
-          <Box><Text fw={800} size="lg">Student ledger</Text><Text c="dimmed" size="sm">Colour shows the month’s payment status; numbers show sessions attended / target (4 per class each month). Select a month to add a payment or note, or a Paid students month for the class breakdown.</Text></Box>
+          <Box><Text fw={800} size="lg">Student ledger</Text><Text c="dimmed" size="sm">Colour shows the month’s payment status; numbers show sessions attended / target (4 per class each month). Select a student month for payments and notes, or a Paid students month for amounts and breakdown.</Text></Box>
           <Badge variant="light" size="lg">{periodLabel}</Badge>
         </Group>
         <Group mt="md" gap="sm" wrap="wrap">
           <TextInput className="ledger-search" aria-label="Search ledger students by name" leftSection={<IconSearch size={16} />} placeholder="Search student name…" value={search} onChange={(event) => setSearch(event.currentTarget.value)} />
-          <Select aria-label="Filter ledger by class" placeholder="All classes" clearable value={classFilter} onChange={setClassFilter} data={classOptions} w={180} />
+          <Select aria-label="Filter ledger by class" placeholder="All classes" clearable searchable value={classFilter} onChange={(value) => { setClassFilter(value); setActiveSummaryMonth(null) }} data={classOptions} w={300} maw="100%" />
         </Group>
+        {followUp && <Group mt="sm" gap="xs"><Text size="sm" fw={600}>Payment follow-up · {dayjs(`${followUp.month}-01`).format('MMMM YYYY')} · {followUp.status === 'outstanding' ? 'No payment record' : followUp.status ? statusLabels[followUp.status] : 'Partial, unpaid and no payment record'}</Text><Button size="compact-xs" variant="subtle" onClick={() => setFollowUp(null)}>Clear follow-up</Button></Group>}
         <Group mt="md" gap="lg" wrap="wrap" className="ledger-legend" role="list" aria-label="Legend">
           {legend.map((status) => <Group key={status} gap={6} wrap="nowrap" role="listitem"><span className="ledger-swatch" data-status={status} /><Text size="xs" fw={600}>{statusLabels[status]}</Text></Group>)}
           <Group gap={6} wrap="nowrap" role="listitem"><span className="ledger-swatch ledger-swatch-note" /><Text size="xs" fw={600}>Has note</Text></Group>
@@ -185,8 +282,8 @@ export function ReportsPage({ branchId, data, onChanged }: { branchId: number; d
 
       {loadError ? <Box p="lg" pt={0}><Alert color="red" title="Could not load ledger">{loadError}<Button mt="md" size="xs" onClick={() => setReloadRequest((current) => current + 1)}>Retry</Button></Alert></Box>
         : !ledger ? <Stack p="lg" pt={0} gap="xs" role="status" aria-label="Loading ledger">{Array.from({ length: 6 }, (_, index) => <Skeleton key={index} height={44} radius="sm" />)}</Stack>
-          : !visibleRows.length ? <Box p="lg" pt={0}><EmptyState title="No students to show" message={rows.length ? 'No student matches this search or class filter.' : `No enrolled students for ${periodLabel}.`} icon={IconUsers} /></Box>
-            : isMobile ? <Stack p="md" pt={0} gap="sm">{summaryRows.total && <LedgerSummaryCard summary={summaryRows.total} currentMonth={currentMonth} onOpen={hasBreakdown ? openSummary : undefined} />}{visibleRows.map((row) => <LedgerCard key={row.student.id} row={row} currentMonth={currentMonth} onOpen={(month) => open(row.student.id, month)} onOpenStudent={() => openStudent(row.student)} />)}</Stack>
+          : !visibleRows.length ? <Box p="lg" pt={0}><EmptyState title="No students to show" message={rows.length ? 'No student matches the selected filters.' : `No enrolled students for ${periodLabel}.`} icon={IconUsers} /></Box>
+            : isMobile ? <Stack p="md" pt={0} gap="sm">{summaryRows.total && <LedgerSummaryCard summary={summaryRows.total} currentMonth={currentMonth} onOpen={openSummary} />}{visibleRows.map((row) => <LedgerCard key={row.student.id} row={row} currentMonth={currentMonth} onOpen={(month) => open(row.student.id, month)} onOpenStudent={() => openStudent(row.student)} />)}</Stack>
               : <Box className="ledger-scroll">
                 <Table className="ledger-table" style={{ minWidth: 456 + monthKeys.length * 72 }}>
                   <Table.Thead><Table.Tr>
@@ -204,7 +301,7 @@ export function ReportsPage({ branchId, data, onChanged }: { branchId: number; d
                     {summaryRows.total.months.map((cell) => {
                       const opened = activeSummaryMonth === cell.month
                       return <Table.Td key={cell.month} className={cell.month === currentMonth ? 'ledger-month-cell is-current' : 'ledger-month-cell'}>
-                        {hasBreakdown && cell.total ? <Popover opened={opened} onChange={(next) => { if (!next) setActiveSummaryMonth(null) }} width={320} position="bottom" withArrow shadow="lg" middlewares={popoverMiddlewares}>
+                        {cell.total ? <Popover opened={opened} onChange={(next) => { if (!next) setActiveSummaryMonth(null) }} width={360} position="bottom" withArrow shadow="lg" middlewares={popoverMiddlewares}>
                           <Popover.Target><SummaryCell label={summaryRows.total!.label} cell={cell} opened={opened} onClick={() => openSummary(cell.month)} /></Popover.Target>
                           <Popover.Dropdown className="ledger-popover">{opened && breakdown}</Popover.Dropdown>
                         </Popover> : <SummaryCell label={summaryRows.total!.label} cell={cell} />}
@@ -231,7 +328,7 @@ export function ReportsPage({ branchId, data, onChanged }: { branchId: number; d
 
     {isMobile && <ResponsiveModal opened={Boolean(panel)} onClose={() => setActive(null)} title="Month details">{panel}</ResponsiveModal>}
     {isMobile && <ResponsiveModal opened={Boolean(breakdown)} onClose={() => setActiveSummaryMonth(null)} title="Paid students">{breakdown}</ResponsiveModal>}
-    <StudentsPage branchId={branchId} data={data} isAdmin dialogOnly dialogStudent={detailStudent} dialogRequest={detailRequest} onDialogClose={() => setDetailStudent(null)} onChanged={onChanged} />
+    {detailStudent && <StudentsPage key={detailStudent.branch_id} branchId={detailStudent.branch_id} data={reportBranchData(data, detailStudent.branch_id)} isAdmin dialogOnly dialogStudent={detailStudent} dialogRequest={detailRequest} onDialogClose={() => setDetailStudent(null)} onChanged={() => refreshReport(detailStudent.branch_id)} />}
   </>
 }
 
@@ -263,37 +360,54 @@ function SummaryCell({ label, cell, compact, opened, onClick, ...rest }: { label
     <span>{cell.total ? `${cell.paid}/${cell.total}` : '—'}</span>
   </>
   if (!onClick || !cell.total) return <span className={className} data-complete={cell.total > 0 && cell.paid === cell.total} data-empty={cell.total === 0} title={title}>{content}</span>
-  return <button {...rest} type="button" className={className} data-complete={cell.paid === cell.total} aria-expanded={opened} aria-label={`${title}. Show class breakdown`} title={title} onClick={onClick} onKeyDown={(event) => { if (event.key === 'Escape' && opened) { event.preventDefault(); onClick() } }}>{content}</button>
+  return <button {...rest} type="button" className={className} data-complete={cell.paid === cell.total} aria-expanded={opened} aria-label={`${title}. Show payment breakdown`} title={title} onClick={onClick} onKeyDown={(event) => { if (event.key === 'Escape' && opened) { event.preventDefault(); onClick() } }}>{content}</button>
 }
 
 function LedgerSummaryCard({ summary, currentMonth, onOpen }: { summary: ClassSummary; currentMonth: string; onOpen?: (month: string) => void }) {
   return <Paper p="sm" radius="md" withBorder className="ledger-summary-card">
-    <Group gap="xs" wrap="nowrap"><Text fw={800} size="xs">Paid students</Text><Text size="xs" c="dimmed">{summary.students} student{summary.students === 1 ? '' : 's'}{onOpen ? ' · tap a month for classes' : ''}</Text></Group>
+    <Group gap="xs" wrap="nowrap"><Text fw={800} size="xs">Paid students</Text><Text size="xs" c="dimmed">{summary.students} student{summary.students === 1 ? '' : 's'}{onOpen ? ' · tap a month for details' : ''}</Text></Group>
     <SimpleGrid cols={6} spacing={6} mt={6}>{summary.months.map((cell) => <Box key={cell.month} className={cell.month === currentMonth ? 'is-current' : undefined}><SummaryCell label={summary.label} cell={cell} compact onClick={onOpen ? () => onOpen(cell.month) : undefined} /></Box>)}</SimpleGrid>
   </Paper>
 }
 
-function SummaryBreakdown({ month, currentMonth, total, classes }: { month: string; currentMonth: string; total: ClassSummary; classes: ClassSummary[] }) {
+function PaymentSummary({ cell, onFollowUp }: { cell: MonthSummary; onFollowUp: (status?: FollowUpStatus) => void }) {
+  const incomplete = cell.partial + cell.unpaid + cell.outstanding
+  return <Stack gap="xs">
+    <Group justify="space-between" align="flex-start">
+      <Box><Text size="xs" c="dimmed">Recorded amount</Text><Text fw={800} size="xl">RM {money(cell.amount)}</Text></Box>
+      <Box ta="right"><Text fw={800} size="lg">{cell.paid}/{cell.total}</Text><Text size="xs" c="dimmed">{cell.total ? `${Math.round(cell.paid / cell.total * 100)}% of students paid` : 'No students this month'}</Text></Box>
+    </Group>
+    <Group gap="xs">
+      {(['partial', 'unpaid', 'outstanding'] as const).map((status) => <Button key={status} size="compact-xs" variant="light" color={status === 'partial' ? 'orange' : 'red'} disabled={!cell[status]} onClick={() => onFollowUp(status)}>{status === 'outstanding' ? 'No payment record' : statusLabels[status]}: {cell[status]}</Button>)}
+      {cell.notDue > 0 && <Text size="xs" c="dimmed">Not due: {cell.notDue}</Text>}
+    </Group>
+    {incomplete > 0 && <Button variant="subtle" size="compact-sm" onClick={() => onFollowUp()} styles={{ root: { alignSelf: 'flex-start', maxWidth: '100%', height: 'auto', minHeight: 28 }, label: { whiteSpace: 'normal' } }}>View {incomplete} students needing payment follow-up</Button>}
+  </Stack>
+}
+
+function SummaryBreakdown({ month, scopeLabel, total, groups, byBranch, onBranch, onFollowUp }: { month: string; scopeLabel: string; total: ClassSummary; groups: ClassSummary[]; byBranch: boolean; onBranch: (branchId: number) => void; onFollowUp: (status?: FollowUpStatus, branchId?: number, classLabel?: string) => void }) {
   const index = total.months.findIndex((cell) => cell.month === month)
   const overall = total.months[index]
-  const future = month > currentMonth
-  const rows = classes.map((item) => ({ label: item.label, ...item.months[index] })).filter((item) => item.total > 0)
-  const percent = (paid: number, count: number) => count ? Math.round((paid / count) * 100) : 0
+  if (!overall) return null
+  const rows = groups.map((item) => ({ label: item.label, branchId: item.branchId, ...item.months[index] })).filter((item) => item.total > 0)
   return <Stack gap="md" className="ledger-breakdown">
-    <Group justify="space-between" align="flex-start" wrap="nowrap">
-      <Box><Text fw={800}>{dayjs(`${month}-01`).format('MMMM YYYY')}</Text><Text size="xs" c="dimmed">{future ? 'Paid in advance by class' : 'Paid students by class'}</Text></Box>
-      <Box ta="right"><Text fw={800} className="ledger-breakdown-total">{overall.paid}/{overall.total}</Text><Text size="xs" c="dimmed">{percent(overall.paid, overall.total)}% paid</Text></Box>
-    </Group>
+    <Box><Text fw={800}>{dayjs(`${month}-01`).format('MMMM YYYY')}</Text><Text size="xs" c="dimmed">{scopeLabel} · {byBranch ? 'By branch' : 'By class group'}</Text></Box>
+    <PaymentSummary cell={overall} onFollowUp={onFollowUp} />
     <Stack gap="sm">{rows.map((item) => {
       const complete = item.paid === item.total
+      const incomplete = item.partial + item.unpaid + item.outstanding
       return <Box key={item.label} className="ledger-breakdown-row">
         <Group justify="space-between" wrap="nowrap" gap="xs">
-          <ClassChip label={item.label} />
-          <Text size="xs" fw={700} className="ledger-breakdown-count" data-complete={complete}>{item.paid}/{item.total} · {complete ? 'all paid' : future ? `${item.paid} paid ahead` : `${item.total - item.paid} unpaid`}</Text>
+          {byBranch ? <UnstyledButton onClick={() => onBranch(item.branchId!)} aria-label={`Show ${item.label} class breakdown`}><Text size="sm" fw={700}>{item.label}</Text></UnstyledButton> : <ClassChip label={item.label} />}
+          <Text size="xs" fw={700} className="ledger-breakdown-count" data-complete={complete}>{item.paid}/{item.total}{complete ? ' · all paid' : ''}</Text>
         </Group>
         <div className="ledger-breakdown-bar" aria-hidden="true"><span data-complete={complete} style={{ transform: `scaleX(${item.total ? item.paid / item.total : 0})` }} /></div>
+        <Text size="sm" fw={700} mt={4}>RM {money(item.amount)}</Text>
+        {!complete && <Text size="xs" c="dimmed">Partial: {item.partial} · Unpaid: {item.unpaid} · No record: {item.outstanding}{item.notDue ? ` · Not due: ${item.notDue}` : ''}</Text>}
+        {incomplete > 0 && <Button size="compact-xs" variant="subtle" mt={4} aria-label={`View ${item.label} payment follow-up`} onClick={() => onFollowUp(undefined, item.branchId, byBranch ? undefined : item.label)}>{incomplete} need follow-up</Button>}
       </Box>
     })}</Stack>
+    <Text size="xs" c="dimmed">{amountExplanation}</Text>
   </Stack>
 }
 
@@ -303,6 +417,7 @@ function StudentLabel({ row, onOpen }: { row: LedgerRow; onOpen: () => void }) {
       <PersonAvatar name={row.student.name} src={publicImageUrl('student-photos', row.student.photo_path)} size={34} />
       <Box miw={0}>
         <Text fw={700} size="sm" truncate="end" className="ledger-student-name">{row.student.name}</Text>
+        {row.branchLabel && <Text size="xs" c="dimmed" truncate="end" title={row.branchLabel} className="ledger-student-branch">{row.branchLabel}</Text>}
         <Text size="xs" c="dimmed">{row.student.status === 'Active' ? row.age != null ? `Age ${row.age}` : 'Age not set' : 'Inactive'}</Text>
       </Box>
     </Group>
@@ -436,6 +551,18 @@ function cellStatus(student: Student, enrollments: Enrollment[], payments: Payme
   }
   if (payments.length) return payments.some((payment) => payment.status === 'Partial') ? 'partial' : 'unpaid'
   return enrolled ? 'not-due' : 'not-enrolled'
+}
+
+function classFilterKey(branchId: number, label: string) {
+  return JSON.stringify([branchId, label])
+}
+
+function recordedAmount(payments: Payment[]) {
+  return payments.filter((payment) => payment.status !== 'Unpaid').reduce((sum, payment) => sum + Number(payment.amount), 0)
+}
+
+function needsFollowUp(status: CellStatus) {
+  return status === 'partial' || status === 'unpaid' || status === 'outstanding'
 }
 
 function attendanceText(cell: MonthCell, currentMonth: string) {
